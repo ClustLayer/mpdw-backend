@@ -65,3 +65,33 @@ class Clientes(models.Model):
                 name="uq_cliente_documento_no_vacio",
             ),
         ]
+
+
+FINALIDAD_MARKETING = "MARKETING_OFERTAS"
+VERSION_TEXTO_PENDIENTE = "PENDIENTE_APROBACION_JURIDICA"
+
+
+class ClienteAutorizacionMarketing(models.Model):
+    """Autorización explícita para ofertas y marketing (épica 15 / P-01)."""
+
+    id_autorizacion = models.BigAutoField(primary_key=True, db_column="id_autorizacion")
+    id_cliente = models.ForeignKey(
+        Clientes,
+        on_delete=models.CASCADE,
+        db_column="id_cliente",
+        related_name="autorizaciones_marketing",
+    )
+    finalidad = models.CharField(max_length=40, default=FINALIDAD_MARKETING, db_column="finalidad")
+    version_texto = models.CharField(
+        max_length=80, default=VERSION_TEXTO_PENDIENTE, db_column="version_texto"
+    )
+    canal = models.CharField(max_length=30, default="whatsapp", db_column="canal")
+    activa = models.BooleanField(default=True, db_column="activa")
+    fecha_otorgamiento = models.DateTimeField(auto_now_add=True, db_column="fecha_otorgamiento")
+    fecha_revocacion = models.DateTimeField(null=True, blank=True, db_column="fecha_revocacion")
+
+    class Meta:
+        db_table = "Cliente_autorizacion_marketing"
+        indexes = [
+            models.Index(fields=["id_cliente", "finalidad", "activa"], name="idx_cli_mkt_act"),
+        ]
