@@ -18,6 +18,14 @@ from apps.m06_ventas.models import Facturas, Tipos_venta
 
 @pytest.mark.django_db(transaction=True, databases=["default", "direct"])
 @pytest.mark.integration
+def test_corrida_etl_deprecada_epic15():
+    """Desde 1.4.3 run_etl está deprecado y no escribe en analitica."""
+    call_command("run_etl")
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "direct"])
+@pytest.mark.integration
+@pytest.mark.skip(reason="ETL mínimo reemplazado por servicio analítica (épica 15)")
 def test_corrida_etl_sobre_semilla_puebla_esquema_analitica():
     """
     SAD §14.2: Una corrida del ETL sobre semilla produce las filas de §8.11

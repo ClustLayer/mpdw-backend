@@ -21,6 +21,7 @@ Versionado del producto: **MAJOR.SPRINT.EPIC_IN_SPRINT** (`1` = major del sistem
 | **1.3.4** | Sprint 3 · Épica 16 (tienda pública y pedido WhatsApp — HU 88–93) |
 | **1.4.1** | Sprint 4 · Épica 11 (caja, reporte diario y movimientos — HU 60–79) |
 | **1.4.2** | Sprint 4 · Épica 13 (auditoría/logs) + Épica 21 (promociones y sorteos) |
+| **1.4.3** | Sprint 4 · Épica 15 (servicio analítica panel: OLTP, caché, cuota procesar, P-01 marketing) |
 
 ---
 
