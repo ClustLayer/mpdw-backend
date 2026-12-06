@@ -33,6 +33,12 @@ SECRET_KEY = os.environ.get(
 
 DEBUG = False
 
+ANALYTICS_D02_APROBADO = os.environ.get("ANALYTICS_D02_APROBADO", "false").lower() in {
+    "1",
+    "true",
+    "yes",
+}
+
 ALLOWED_HOSTS = [
     h.strip()
     for h in os.environ.get(

@@ -18,6 +18,10 @@ class MongoStore(Protocol):
 
     def insert_one(self, collection: str, doc: dict[str, Any]) -> None: ...
 
+    def aggregate(
+        self, collection: str, pipeline: list[dict[str, Any]], *, max_time_ms: int = 2000
+    ) -> list[dict[str, Any]]: ...
+
 
 class PyMongoStore:
     def __init__(self, uri: str, database: str) -> None:
@@ -31,6 +35,11 @@ class PyMongoStore:
 
     def insert_one(self, collection: str, doc: dict[str, Any]) -> None:
         self._db[collection].insert_one(doc)
+
+    def aggregate(
+        self, collection: str, pipeline: list[dict[str, Any]], *, max_time_ms: int = 2000
+    ) -> list[dict[str, Any]]:
+        return list(self._db[collection].aggregate(pipeline, maxTimeMS=max_time_ms))
 
 
 def build_store(uri_env: str, *, default_db: str = "mpdw_observability") -> MongoStore | None:

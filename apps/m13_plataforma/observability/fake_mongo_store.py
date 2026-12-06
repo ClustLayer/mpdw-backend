@@ -21,3 +21,44 @@ class FakeMongoStore:
 
     def insert_one(self, collection: str, doc: dict[str, Any]) -> None:
         self.insert_many(collection, [doc])
+
+    def aggregate(
+        self, collection: str, pipeline: list[dict[str, Any]], *, max_time_ms: int = 2000
+    ) -> list[dict[str, Any]]:
+        del max_time_ms
+        docs = list(self.documents.get(collection, []))
+        for stage in pipeline:
+            if "$match" in stage:
+                filt = stage["$match"]
+                docs = [d for d in docs if _match_doc(d, filt)]
+            elif "$group" in stage:
+                spec = stage["$group"]
+                groups: dict[Any, dict[str, Any]] = {}
+                for d in docs:
+                    key = d.get(spec["_id"]) if spec["_id"] != "$boton" else d.get("boton")
+                    if spec["_id"] == "$id_promocion":
+                        key = d.get("id_promocion")
+                    if spec["_id"] == "$boton":
+                        key = d.get("boton")
+                    g = groups.setdefault(key, {"_id": key, "total": 0})
+                    g["total"] += 1
+                docs = list(groups.values())
+            elif "$sort" in stage:
+                field = next(iter(stage["$sort"]))
+                docs.sort(key=lambda x: x.get(field, 0), reverse=stage["$sort"][field] < 0)
+            elif "$limit" in stage:
+                docs = docs[: stage["$limit"]]
+        return docs
+
+
+def _match_doc(doc: dict[str, Any], filt: dict[str, Any]) -> bool:
+    for key, val in filt.items():
+        if key == "fecha_hora":
+            continue
+        if key == "boton":
+            allowed = val.get("$in", [val])
+            if doc.get("boton") not in allowed:
+                return False
+        elif doc.get(key) != val:
+            return False
+    return True
