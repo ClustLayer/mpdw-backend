@@ -165,13 +165,14 @@ class Command(BaseCommand):
                             },
                         )
                         rep_cache[dia] = rep
-                    Gastos_caja.objects.create(
-                        id_reporte_diario=rep,
-                        id_categoria=cat_gasto,
-                        valor=Decimal(random.randint(12_000, 160_000)),
-                        descripcion="Gasto operativo demo",
-                        id_usuario=user,
-                    )
+                    if not Gastos_caja.objects.filter(id_reporte_diario=rep).exists():
+                        Gastos_caja.objects.create(
+                            id_reporte_diario=rep,
+                            id_categoria=cat_gasto,
+                            valor=Decimal(random.randint(12_000, 160_000)),
+                            descripcion="Gasto operativo demo",
+                            id_usuario=user,
+                        )
                     if random.random() < 0.35:
                         Entregas_dinero.objects.create(
                             id_reporte_diario=rep,

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import html
 import io
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 def _esc(s: Any) -> str:
@@ -111,6 +114,37 @@ def _tabla_mensual(reporte: dict[str, Any]) -> str:
     return f"<table class='grid'>{hdr}{''.join(body)}</table>"
 
 
+def _secciones_tipos_excluidos(tipos_excl: list[dict[str, Any]], art: dict[str, Any]) -> str:
+    secciones = tipos_excl or []
+    if not secciones and (art.get("valor") or art.get("unidades")):
+        secciones = [
+            {
+                "titulo": "PRODUCTOS ARTISTICOS",
+                "valor": art.get("valor"),
+                "unidades": art.get("unidades"),
+                "facturas": art.get("facturas"),
+                "porMes": art.get("porMes"),
+                "top": art.get("top"),
+            }
+        ]
+    out: list[str] = []
+    for sec in secciones:
+        titulo = _esc(sec.get("titulo") or f"PRODUCTOS {sec.get('referencia', '')}")
+        out.append(f"<h2>{titulo}</h2>")
+        out.append(
+            "<p class='blurb'>"
+            f"Valor {_cop(sec.get('valor'))} · {_num(sec.get('unidades'))} unidades · "
+            f"{_num(sec.get('facturas'))} facturas con { _esc(sec.get('referencia', 'tipo')) }."
+            "</p>"
+        )
+        out.append(f"<h3 style='font-size:10pt;color:#4A154B;'>Mas vendidos</h3>{_rows_kv(sec.get('top'), 10)}")
+        out.append(
+            f"<h3 style='font-size:10pt;color:#4A154B;'>Unidades y valor por mes</h3>"
+            f"{_serie_tabla(sec.get('porMes'))}"
+        )
+    return "".join(out)
+
+
 def _html_document(reporte: dict[str, Any]) -> str:
     meta = reporte.get("meta") or {}
     filtros = meta.get("filtros") or {}
@@ -118,6 +152,7 @@ def _html_document(reporte: dict[str, Any]) -> str:
     graf = reporte.get("graficos") or {}
     dev = reporte.get("devoluciones") or {}
     art = reporte.get("artisticos") or {}
+    tipos_excl = reporte.get("tipos_excluidos_venta") or []
     inv = reporte.get("inventario") or {}
     sitio = reporte.get("sitio") or {}
     desde = _esc(filtros.get("desde", ""))
@@ -223,12 +258,7 @@ table.bars td.r {{ text-align: right; font-weight: bold; }}
 <h2>Devoluciones</h2>
 <p class="blurb">{_num(dev.get('conteo'))} devoluciones · {_cop(dev.get('valor'))} devuelto.</p>
 
-<h2>Productos artísticos</h2>
-<p class="blurb">Valor {_cop(art.get('valor'))} · {_num(art.get('unidades'))} unidades · {_num(art.get('facturas'))} facturas.</p>
-<h3 style="font-size:10pt;color:#4A154B;">Más vendidos (artísticos)</h3>
-{_rows_kv(art.get("top"), 10)}
-<h3 style="font-size:10pt;color:#4A154B;">Por mes (valor)</h3>
-{_serie_tabla(art.get("porMes"))}
+{_secciones_tipos_excluidos(tipos_excl, art)}
 
 <h2>Inventario</h2>
 <p class="blurb">Stock {_num(inv.get('unidadesEnStock'))} u. · Bajo mínimo: {_num(inv.get('bajoMinimo'))}.</p>
@@ -242,8 +272,13 @@ table.bars td.r {{ text-align: right; font-weight: bold; }}
 </body></html>"""
 
 
+def _pdf_latin(text: str) -> str:
+    return text.encode("latin-1", "replace").decode("latin-1")
+
+
 def _minimal_pdf_fallback(title: str, text: str) -> bytes:
-    safe = (title + "\n" + text[:4000]).replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    raw = _pdf_latin(title + "\n" + text[:8000])
+    safe = raw.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
     lines = safe.splitlines()[:48]
     content = ["BT /F1 10 Tf 50 750 Td"]
     for i, line in enumerate(lines):
@@ -258,7 +293,11 @@ def _minimal_pdf_fallback(title: str, text: str) -> bytes:
         b"2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n"
         b"3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
         b"/Contents 4 0 R /Resources<< /Font<< /F1 5 0 R >> >> >>endobj\n"
-        b"4 0 obj<< /Length " + str(len(stream)).encode() + b" >>stream\n" + stream.encode() + b"\nendstream endobj\n"
+        b"4 0 obj<< /Length "
+        + str(len(stream.encode("latin-1", "replace"))).encode()
+        + b" >>stream\n"
+        + stream.encode("latin-1", "replace")
+        + b"\nendstream endobj\n"
         b"5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj\n"
         b"xref\n0 6\n0000000000 65535 f \n"
         b"trailer<< /Size 6 /Root 1 0 R >>\nstartxref\n0\n%%EOF"
@@ -271,21 +310,23 @@ def render_pdf_html(reporte: dict[str, Any]) -> bytes:
         from xhtml2pdf import pisa  # type: ignore[import-untyped]
 
         out = io.BytesIO()
-        if pisa.CreatePDF(html_doc, dest=out).err:
-            raise RuntimeError("xhtml2pdf error")
+        err = pisa.CreatePDF(html_doc, dest=out, encoding="utf-8")
+        if err.err:
+            raise RuntimeError(f"xhtml2pdf error count={err.err}")
         data = out.getvalue()
         if data[:4] == b"%PDF":
             return data
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("xhtml2pdf fallo: %s", exc)
     try:
         from weasyprint import HTML  # type: ignore[import-untyped]
 
         data = HTML(string=html_doc).write_pdf()
         if data[:4] == b"%PDF":
             return data
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("WeasyPrint fallo: %s", exc)
     meta = reporte.get("meta") or {}
-    titulo = f"Analítica {meta.get('filtros', {}).get('desde', '')} – {meta.get('filtros', {}).get('hasta', '')}"
+    filtros = meta.get("filtros") or {}
+    titulo = f"Analitica {filtros.get('desde', '')} - {filtros.get('hasta', '')}"
     return _minimal_pdf_fallback(titulo, html_doc)

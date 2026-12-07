@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from django.http import HttpResponse
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
@@ -18,6 +20,8 @@ from contratos.excepciones import ReglaNegocioError
 
 PERM_VER = ("analitica", "Consultar")
 PERM_PDF = ("analitica", "Exportar")
+
+logger = logging.getLogger(__name__)
 
 
 def _ctx(request: Request) -> AuthContext:
@@ -186,25 +190,25 @@ class AnaliticaReportePdfView(APIView):
                     {"estado": "sin_procesar", "mensaje": MSG_SIN_PROCESAR},
                     status=400,
                 )
-            try:
-                pdf = render_pdf_html(data)
-            except Exception:
-                pdf = b""
+            pdf = render_pdf_html(data)
             if not pdf or pdf[:4] != b"%PDF":
+                logger.warning("PDF analitica sin firma valida; usando respaldo HTML.")
                 from apps.m09_analitica.pdf_render import _minimal_pdf_fallback
 
                 meta = data.get("meta") or {}
-                titulo = f"Reporte analítica {meta.get('filtros', {})}"
-                pdf = _minimal_pdf_fallback(str(titulo), "Reporte generado.")
+                filtros = meta.get("filtros") or {}
+                titulo = f"Reporte analitica {filtros.get('desde', '')} - {filtros.get('hasta', '')}"
+                pdf = _minimal_pdf_fallback(titulo, "Resumen en formato texto (instale xhtml2pdf en el servidor).")
             resp = HttpResponse(pdf, content_type="application/pdf")
             resp["Content-Disposition"] = 'attachment; filename="reporte-analitica.pdf"'
             return resp
         except ReglaNegocioError as exc:
             return _err(exc, request)
         except Exception:
+            logger.exception("Fallo al generar PDF de analitica.")
             from apps.m09_analitica.pdf_render import _minimal_pdf_fallback
 
-            pdf = _minimal_pdf_fallback("Reporte analítica", "No se pudo renderizar el contenido completo.")
+            pdf = _minimal_pdf_fallback("Reporte analitica", "Error al renderizar. Revise logs del servidor.")
             resp = HttpResponse(pdf, content_type="application/pdf")
             resp["Content-Disposition"] = 'attachment; filename="reporte-analitica.pdf"'
             return resp

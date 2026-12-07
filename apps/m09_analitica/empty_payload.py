@@ -108,6 +108,7 @@ def esqueleto_reporte(
         },
         "devoluciones": {"estado": "disponible" if estado == "listo" else "pendiente", "conteo": 0, "valor": 0, "porMes": [], "topProductos": []},
         "artisticos": {"valor": 0, "unidades": 0, "facturas": 0, "porMes": [], "top": [], "bottom": []},
+        "tipos_excluidos_venta": [],
         "clientes": {"estado": "disponible" if estado == "listo" else "pendiente", "activosMes": 0, "nuevosMes": 0, "pctAnonimas": 0, "retencion": [], "rfm": [], "top": []},
         "caja": {"estado": "disponible" if estado == "listo" else estado},
         "domicilios": {"estado": "disponible" if estado == "listo" else estado, "conteo": 0},

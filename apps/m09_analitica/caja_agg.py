@@ -30,7 +30,7 @@ def agregar_caja(
     reporte_por_id = {r.id_reporte_diario: r for r in rep_q.only("id_reporte_diario", "fecha")}
     ids = list(reporte_por_id.keys())
     if not ids:
-        zeros = {k: 0.0 for k in keys}
+        zeros = dict.fromkeys(keys, 0.0)
         return {
             "gastos_b": zeros,
             "entregas_b": zeros,

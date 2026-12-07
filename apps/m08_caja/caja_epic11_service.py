@@ -139,6 +139,32 @@ class CajaEpic11Service:
         self._audit = audit or AuditService()
         self._ventas = SalesReadAdapter()
 
+    def _sumas_jornada(self, r: Reportes_diarios) -> dict[str, Decimal]:
+        """Totales siempre desde tablas de movimientos de caja (HU 60–79)."""
+        rid = r.id_reporte_diario
+        gastos = self._sum(Gastos_caja, rid)
+        ahorros = self._sum(Ahorros, rid)
+        entregas = self._sum(Entregas_dinero, rid)
+        adiciones = (
+            Adiciones_base.objects.filter(id_reporte_diario_id=rid, anulado=False).aggregate(s=Sum("valor"))[
+                "s"
+            ]
+            or Decimal("0")
+        )
+        transf_manual = (
+            Transferencias_caja.objects.filter(
+                id_reporte_diario_id=rid, anulado=False, origen="MANUAL"
+            ).aggregate(s=Sum("valor"))["s"]
+            or Decimal("0")
+        )
+        return {
+            "gastos": gastos,
+            "ahorros": ahorros,
+            "entregas": entregas,
+            "adiciones": adiciones,
+            "transferencias": transf_manual,
+        }
+
     def _nota_entrega(self, r: Reportes_diarios) -> str:
         ent = (
             Entregas_dinero.objects.filter(id_reporte_diario_id=r.id_reporte_diario, anulado=False)
@@ -154,24 +180,17 @@ class CajaEpic11Service:
         resumen = self._ventas.resumen_pagos_jornada(r.id_sede_id, r.fecha)
         ventas_pos = resumen["efectivo"]
         ventas_cuadre = r.venta_registrada if r.venta_registrada is not None else ventas_pos
-        transf_manual = (
-            Transferencias_caja.objects.filter(
-                id_reporte_diario_id=r.id_reporte_diario, anulado=False, origen="MANUAL"
-            ).aggregate(s=Sum("valor"))["s"]
-            or Decimal("0")
+        movs = self._sumas_jornada(r)
+        esperado = calcular_efectivo_esperado(
+            r.base_inicial,
+            movs["adiciones"],
+            ventas_cuadre,
+            movs["transferencias"],
+            movs["gastos"],
+            movs["ahorros"],
+            movs["entregas"],
+            variante=VarianteCalculoEfectivo.VARIANTE_B,
         )
-        esperado = r.efectivo_esperado
-        if esperado is None:
-            esperado = calcular_efectivo_esperado(
-                r.base_inicial,
-                r.base_adicional or Decimal("0"),
-                ventas_cuadre,
-                transf_manual,
-                r.total_gastos,
-                r.total_ahorros,
-                r.total_entregas,
-                variante=VarianteCalculoEfectivo.VARIANTE_B,
-            )
         return {
             "fecha": r.fecha.isoformat(),
             "id_sede": r.id_sede_id,
@@ -182,11 +201,11 @@ class CajaEpic11Service:
             "ventas_efectivo": _flt_decimal(ventas_cuadre),
             "ventas_transferencia": _flt_decimal(resumen["transferencia"]),
             "ventas_tarjeta": _flt_decimal(resumen["tarjeta"]),
-            "adiciones": _flt_decimal(r.base_adicional),
-            "gastos": _flt_decimal(r.total_gastos),
-            "ahorros": _flt_decimal(r.total_ahorros),
-            "transferencias": _flt_decimal(transf_manual),
-            "entrega": _flt_decimal(r.total_entregas),
+            "adiciones": _flt_decimal(movs["adiciones"]),
+            "gastos": _flt_decimal(movs["gastos"]),
+            "ahorros": _flt_decimal(movs["ahorros"]),
+            "transferencias": _flt_decimal(movs["transferencias"]),
+            "entrega": _flt_decimal(movs["entregas"]),
             "entrega_nota": self._nota_entrega(r),
             "efectivo_esperado": _flt_decimal(esperado),
             "ventas_registrada": r.venta_registrada is not None,
@@ -491,27 +510,25 @@ class CajaEpic11Service:
     @transaction.atomic
     def _recalcular_totales(self, r: Reportes_diarios) -> Reportes_diarios:
         r = Reportes_diarios.objects.select_for_update().get(pk=r.pk)
-        r.total_gastos = self._sum(Gastos_caja, r.id_reporte_diario)
-        r.total_ahorros = self._sum(Ahorros, r.id_reporte_diario)
-        r.total_transferencias = self._sum(Transferencias_caja, r.id_reporte_diario)
-        r.total_entregas = self._sum(Entregas_dinero, r.id_reporte_diario)
-        r.base_adicional = Adiciones_base.objects.filter(
+        movs = self._sumas_jornada(r)
+        r.total_gastos = movs["gastos"]
+        r.total_ahorros = movs["ahorros"]
+        r.total_entregas = movs["entregas"]
+        r.base_adicional = movs["adiciones"]
+        r.total_transferencias = Transferencias_caja.objects.filter(
             id_reporte_diario_id=r.id_reporte_diario, anulado=False
         ).aggregate(s=Sum("valor"))["s"] or Decimal("0")
         ventas_pos = self._ventas.total_ventas_efectivo_jornada(r.id_sede_id, r.fecha)
         r.total_ventas = ventas_pos
         ventas_cuadre = r.venta_registrada if r.venta_registrada is not None else ventas_pos
-        transf_manual = Transferencias_caja.objects.filter(
-            id_reporte_diario_id=r.id_reporte_diario, anulado=False, origen="MANUAL"
-        ).aggregate(s=Sum("valor"))["s"] or Decimal("0")
         r.efectivo_esperado = calcular_efectivo_esperado(
             r.base_inicial,
-            r.base_adicional or Decimal("0"),
+            movs["adiciones"],
             ventas_cuadre,
-            transf_manual,
-            r.total_gastos,
-            r.total_ahorros,
-            r.total_entregas,
+            movs["transferencias"],
+            movs["gastos"],
+            movs["ahorros"],
+            movs["entregas"],
             variante=VarianteCalculoEfectivo.VARIANTE_B,
         )
         r.save(

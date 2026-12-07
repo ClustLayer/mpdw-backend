@@ -11,7 +11,7 @@ from typing import Any
 from django.db import connection
 from django.utils import timezone
 
-from apps.m03_catalogo.models import Productos
+from apps.m03_catalogo.models import Productos, Tipos_producto
 from apps.m04_inventario.models import Inventarios, Movimientos_inventario
 from apps.m06_ventas.models import Facturas
 from apps.m09_analitica.buckets import bucket_key_for_day, make_buckets
@@ -51,11 +51,26 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
     keys = {b["clave"] for b in buckets}
     ventas_b: dict[str, float] = defaultdict(float)
     n_fact_b: dict[str, int] = defaultdict(int)
-    art_val_b: dict[str, float] = defaultdict(float)
-    art_u_b: dict[str, int] = defaultdict(int)
     units_p: dict[int, float] = defaultdict(float)
     units_cat: dict[str, float] = defaultdict(float)
-    art_units_p: dict[int, float] = defaultdict(float)
+    tipos_sin_venta = {
+        t.id_tipo_producto: t
+        for t in Tipos_producto.objects.filter(estado=True, afecta_venta_diaria=False).only(
+            "id_tipo_producto", "nombre"
+        )
+    }
+    excl_acc: dict[int, dict[str, Any]] = {
+        tid: {
+            "referencia": (t.nombre or f"Tipo {tid}").strip(),
+            "valor": 0.0,
+            "unidades": 0,
+            "facturas": set(),
+            "val_b": defaultdict(float),
+            "u_b": defaultdict(int),
+            "units_p": defaultdict(float),
+        }
+        for tid, t in tipos_sin_venta.items()
+    }
     ret_val_b: dict[str, float] = defaultdict(float)
     ret_cnt_b: dict[str, int] = defaultdict(int)
     ret_units_p: dict[int, float] = defaultdict(float)
@@ -89,6 +104,7 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
             continue
         excluir_comparacion = dia >= hoy
         rep = 0.0
+        tipos_fac_sin_venta: set[int] = set()
         for d in f.detalles.all():
             tipo = d.id_producto.id_tipo_producto
             afecta = tipo.afecta_venta_diaria if tipo else True
@@ -106,23 +122,25 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
                 cst = cu * qty
                 costo_b[bk] += cst
                 total_costo += cst
-            else:
-                art_val_b[bk] += sub
-                art_u_b[bk] += int(_float(d.cantidad))
-                art_units_p[d.id_producto_id] += _float(d.cantidad)
+            elif tipo and tipo.id_tipo_producto in excl_acc:
+                tid = tipo.id_tipo_producto
+                acc = excl_acc[tid]
+                qty_i = int(_float(d.cantidad))
+                acc["valor"] += sub
+                acc["unidades"] += qty_i
+                acc["val_b"][bk] += sub
+                acc["u_b"][bk] += qty_i
+                acc["units_p"][d.id_producto_id] += _float(d.cantidad)
+                tipos_fac_sin_venta.add(tid)
                 total_art += sub
-                art_units += int(_float(d.cantidad))
+                art_units += qty_i
             if not excluir_comparacion:
                 hora = timezone.localtime(f.fecha_hora).hour
                 heatmap[f"{dia.isoweekday()}-{hora}"] += 1
-        tiene_art = False
-        for d in f.detalles.all():
-            tipo = d.id_producto.id_tipo_producto
-            if tipo and not tipo.afecta_venta_diaria and _float(d.subtotal) > 0:
-                tiene_art = True
-                break
-        if tiene_art:
+        if tipos_fac_sin_venta:
             art_invoices += 1
+        for tid in tipos_fac_sin_venta:
+            excl_acc[tid]["facturas"].add(f.id_factura)
         if rep > 0:
             ventas_b[bk] += rep
             n_fact_b[bk] += 1
@@ -152,7 +170,7 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
         fecha_hora__lte=fin_dia_bogota(filtros.hasta),
     )
     if sedes:
-        mov_q = mov_q.filter(id_sede_id__in=sedes)
+        mov_q = mov_q.filter(id_inventario__id_sede_id__in=sedes)
     for m in mov_q.iterator(chunk_size=300):
         dia = timezone.localtime(m.fecha_hora).date()
         bk = bucket_key_for_day(dia, filtros)
@@ -166,13 +184,15 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
             salidas_b[bk] += q
 
     # stock
-    inv_q = Inventarios.objects.select_related("id_producto")
+    from django.db.models import Sum as DjSum
+
+    inv_q = Inventarios.objects.filter(id_producto__estado=True)
     if sedes:
         inv_q = inv_q.filter(id_sede_id__in=sedes)
-    stock_by_prod: dict[int, float] = defaultdict(float)
-    for row in inv_q:
-        if row.id_producto.estado:
-            stock_by_prod[row.id_producto_id] += _float(row.cantidad_actual)
+    stock_by_prod: dict[int, float] = {
+        int(row["id_producto_id"]): _float(row["total"])
+        for row in inv_q.values("id_producto_id").annotate(total=DjSum("cantidad_actual"))
+    }
 
     activos = Productos.objects.filter(estado=True, inventario_habilitado=True).select_related(
         "id_tipo_producto"
@@ -356,6 +376,37 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
             5,
         ),
     }
+    tipos_excluidos_venta: list[dict[str, Any]] = []
+    all_excl_units: dict[int, float] = defaultdict(float)
+    for tid, acc in excl_acc.items():
+        if acc["valor"] <= 0 and acc["unidades"] <= 0:
+            continue
+        ref = acc["referencia"].upper()
+        for pid, q in acc["units_p"].items():
+            if q > 0:
+                all_excl_units[pid] += q
+        tipos_excluidos_venta.append(
+            {
+                "id_tipo_producto": tid,
+                "referencia": ref,
+                "titulo": f"PRODUCTOS {ref}",
+                "valor": acc["valor"],
+                "unidades": acc["unidades"],
+                "facturas": len(acc["facturas"]),
+                "porMes": [
+                    {
+                        "etiqueta": b["etiqueta"],
+                        "valor": acc["val_b"].get(b["clave"], 0),
+                        "unidades": acc["u_b"].get(b["clave"], 0),
+                    }
+                    for b in buckets
+                ],
+                "top": bar_items([(pid, q) for pid, q in acc["units_p"].items() if q > 0], 10),
+                "bottom": bar_items([(pid, q) for pid, q in acc["units_p"].items() if q > 0], 10, asc=True),
+            }
+        )
+    tipos_excluidos_venta.sort(key=lambda x: x["referencia"])
+    base["tipos_excluidos_venta"] = tipos_excluidos_venta
     base["artisticos"] = {
         "valor": total_art,
         "unidades": art_units,
@@ -363,13 +414,13 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
         "porMes": [
             {
                 "etiqueta": b["etiqueta"],
-                "valor": art_val_b.get(b["clave"], 0),
-                "unidades": art_u_b.get(b["clave"], 0),
+                "valor": sum(s["val_b"].get(b["clave"], 0) for s in excl_acc.values()),
+                "unidades": sum(s["u_b"].get(b["clave"], 0) for s in excl_acc.values()),
             }
             for b in buckets
         ],
-        "top": bar_items([(pid, q) for pid, q in art_units_p.items() if q > 0], 10),
-        "bottom": bar_items([(pid, q) for pid, q in art_units_p.items() if q > 0], 10, asc=True),
+        "top": bar_items([(pid, q) for pid, q in all_excl_units.items() if q > 0], 10),
+        "bottom": bar_items([(pid, q) for pid, q in all_excl_units.items() if q > 0], 10, asc=True),
     }
     base["inventario"] = {
         "unidadesEnStock": total_units,
