@@ -139,6 +139,76 @@ class CajaEpic11Service:
         self._audit = audit or AuditService()
         self._ventas = SalesReadAdapter()
 
+    def _nota_entrega(self, r: Reportes_diarios) -> str:
+        ent = (
+            Entregas_dinero.objects.filter(id_reporte_diario_id=r.id_reporte_diario, anulado=False)
+            .order_by("-fecha_hora")
+            .first()
+        )
+        if ent and getattr(ent, "descripcion", None):
+            return str(ent.descripcion)
+        return ""
+
+    def cuadre_desde_reporte(self, r: Reportes_diarios) -> dict[str, Any]:
+        r = Reportes_diarios.objects.select_related("id_sede").get(pk=r.pk)
+        resumen = self._ventas.resumen_pagos_jornada(r.id_sede_id, r.fecha)
+        ventas_pos = resumen["efectivo"]
+        ventas_cuadre = r.venta_registrada if r.venta_registrada is not None else ventas_pos
+        transf_manual = (
+            Transferencias_caja.objects.filter(
+                id_reporte_diario_id=r.id_reporte_diario, anulado=False, origen="MANUAL"
+            ).aggregate(s=Sum("valor"))["s"]
+            or Decimal("0")
+        )
+        esperado = r.efectivo_esperado
+        if esperado is None:
+            esperado = calcular_efectivo_esperado(
+                r.base_inicial,
+                r.base_adicional or Decimal("0"),
+                ventas_cuadre,
+                transf_manual,
+                r.total_gastos,
+                r.total_ahorros,
+                r.total_entregas,
+                variante=VarianteCalculoEfectivo.VARIANTE_B,
+            )
+        return {
+            "fecha": r.fecha.isoformat(),
+            "id_sede": r.id_sede_id,
+            "sede": r.id_sede.nombre if r.id_sede_id else "",
+            "estado_jornada": r.estado,
+            "cerrado": r.estado == "CERRADO",
+            "base_inicial": _flt_decimal(r.base_inicial),
+            "ventas_efectivo": _flt_decimal(ventas_cuadre),
+            "ventas_transferencia": _flt_decimal(resumen["transferencia"]),
+            "ventas_tarjeta": _flt_decimal(resumen["tarjeta"]),
+            "adiciones": _flt_decimal(r.base_adicional),
+            "gastos": _flt_decimal(r.total_gastos),
+            "ahorros": _flt_decimal(r.total_ahorros),
+            "transferencias": _flt_decimal(transf_manual),
+            "entrega": _flt_decimal(r.total_entregas),
+            "entrega_nota": self._nota_entrega(r),
+            "efectivo_esperado": _flt_decimal(esperado),
+            "ventas_registrada": r.venta_registrada is not None,
+            "cantidad_ventas": int(resumen["cantidad"]),
+        }
+
+    def detalle_arqueo(self, ctx: AuthContext, id_reporte: int) -> dict[str, Any]:
+        r = Reportes_diarios.objects.select_related("id_sede").filter(pk=id_reporte).first()
+        if not r:
+            raise ReglaNegocioError(msg.MSG_NO_ENCONTRADO, codigo="NO_ENCONTRADO")
+        _assert_sede(ctx, r.id_sede_id)
+        r = self._recalcular_totales(r)
+        cuadre = self.cuadre_desde_reporte(r)
+        return {
+            "id_reporte_diario": r.id_reporte_diario,
+            "cuadre": cuadre,
+            **cuadre,
+            "efectivo_declarado": _flt_decimal(r.efectivo_declarado),
+            "diferencia": _flt_decimal(r.diferencia),
+            "observaciones": (r.observaciones_cierre or r.observaciones or "").strip(),
+        }
+
     # —— Catálogos ——
     def listar_categorias(self, tipo: str | None, q: str) -> dict[str, Any]:
         qs = Categorias_movimiento.objects.all().order_by("nombre")
@@ -461,7 +531,7 @@ class CajaEpic11Service:
         r = self._reporte_abierto(id_sede)
         _assert_sede(ctx, id_sede)
         r = self._recalcular_totales(r)
-        return {"mensaje": msg.MSG_CUADRE, "reporte": _serializar_reporte(r)}
+        return self.cuadre_desde_reporte(r)
 
     def _categoria_tipo(self, id_categoria: int, tipo: str) -> Categorias_movimiento:
         c = Categorias_movimiento.objects.filter(
@@ -657,7 +727,17 @@ class CajaEpic11Service:
             raise ReglaNegocioError(MSG_CONCURRENCIA, codigo="CONCURRENCIA")
         if "venta_registrada" in datos:
             raw = datos.get("venta_registrada")
-            r.venta_registrada = _dec(raw, positivo=False) if raw not in (None, "") else None
+            if isinstance(raw, bool):
+                if raw:
+                    r.venta_registrada = self._ventas.total_ventas_efectivo_jornada(
+                        r.id_sede_id, r.fecha
+                    )
+                else:
+                    r.venta_registrada = None
+            elif raw not in (None, ""):
+                r.venta_registrada = _dec(raw, positivo=False)
+            else:
+                r.venta_registrada = None
         self._recalcular_totales(r)
         return {"mensaje": msg.MSG_VENTA_REGISTRADA, "reporte": _serializar_reporte(r)}
 

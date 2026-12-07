@@ -310,6 +310,35 @@ class HistorialJornadasView(APIView):
             return _err(exc, request)
 
 
+class HistorialDetalleView(APIView):
+    permission_classes = [IsAuthenticated, HasDynamicPermission]
+    required_permission = PERM_CIERRE_VER
+
+    def get(self, request: Request, id_reporte: int) -> Response:
+        try:
+            return Response(CajaEpic11Service().detalle_arqueo(_ctx(request), id_reporte))
+        except ReglaNegocioError as exc:
+            return _err(exc, request)
+
+
+class HistorialPdfView(APIView):
+    permission_classes = [IsAuthenticated, HasDynamicPermission]
+    required_permission = ("cierre_jornada", "Exportar")
+
+    def get(self, request: Request, id_reporte: int) -> HttpResponse:
+        from apps.m08_caja.arqueo_pdf import render_arqueo_pdf
+
+        try:
+            detalle = CajaEpic11Service().detalle_arqueo(_ctx(request), id_reporte)
+        except ReglaNegocioError as exc:
+            return Response({"codigo": exc.codigo, "mensaje": exc.mensaje}, status=400)
+        pdf = render_arqueo_pdf(detalle)
+        nombre = f"arqueo-{detalle.get('fecha', id_reporte)}.pdf"
+        resp = HttpResponse(pdf, content_type="application/pdf")
+        resp["Content-Disposition"] = f'attachment; filename="{nombre}"'
+        return resp
+
+
 class HistorialExportView(APIView):
     permission_classes = [IsAuthenticated, HasDynamicPermission]
     required_permission = ("cierre_jornada", "Exportar")

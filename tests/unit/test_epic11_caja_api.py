@@ -114,7 +114,7 @@ def test_api_epic11_caja_flujo() -> None:
 
     cuadre = client.get(f"/api/v1/caja/reporte/cuadre/?id_sede={sede.id_sede}")
     assert cuadre.status_code == 200
-    esperado = cuadre.json()["reporte"]["efectivo_esperado"]
+    esperado = cuadre.json()["efectivo_esperado"]
     rep = Reportes_diarios.objects.get(id_sede=sede, estado="ABIERTO")
     vf_rep = rep.version_fila
     assert client.patch(
@@ -150,6 +150,12 @@ def test_api_epic11_caja_flujo() -> None:
     ).status_code == 200
 
     assert client.get(f"/api/v1/caja/historial/?id_sede={sede.id_sede}").status_code == 200
+    det = client.get(f"/api/v1/caja/historial/{rep.id_reporte_diario}/")
+    assert det.status_code == 200
+    assert det.json()["cantidad_ventas"] is not None
+    pdf_arqueo = client.get(f"/api/v1/caja/historial/{rep.id_reporte_diario}/pdf/")
+    assert pdf_arqueo.status_code == 200
+    assert pdf_arqueo.content[:4] == b"%PDF"
     export_resp = client.get(f"/api/v1/caja/historial/export/?id_sede={sede.id_sede}&formato=csv")
     assert export_resp.status_code == 200
     assert client.get(f"/api/v1/caja/historial/export/?id_sede={sede.id_sede}&formato=xlsx").status_code == 200

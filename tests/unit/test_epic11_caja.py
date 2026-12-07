@@ -87,12 +87,13 @@ def test_jornada_movimientos_y_cierre(ctx: AuthContext, sede: Sedes):
         },
     )
     cuadre = svc.cuadre_tiempo_real(ctx, sede.id_sede)
-    assert cuadre["reporte"]["efectivo_esperado"] is not None
+    assert cuadre["efectivo_esperado"] is not None
+    assert "cantidad_ventas" in cuadre
     rep = Reportes_diarios.objects.get(id_sede=sede, estado="ABIERTO")
     cierre = svc.cierre_jornada(
         ctx,
         sede.id_sede,
-        {"efectivo_declarado": cuadre["reporte"]["efectivo_esperado"], "version_fila": rep.version_fila, "base_siguiente": "500000"},
+        {"efectivo_declarado": cuadre["efectivo_esperado"], "version_fila": rep.version_fila, "base_siguiente": "500000"},
     )
     assert cierre["reporte"]["estado"] == "CERRADO"
     reap = svc.reapertura_jornada(

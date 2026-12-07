@@ -704,6 +704,38 @@ paths:
       responses:
         '200':
           description: No response body
+  /api/v1/caja/historial/{id_reporte}/:
+    get:
+      operationId: caja_historial_retrieve_2
+      parameters:
+      - in: path
+        name: id_reporte
+        schema:
+          type: integer
+        required: true
+      tags:
+      - caja
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/caja/historial/{id_reporte}/pdf/:
+    get:
+      operationId: caja_historial_pdf_retrieve
+      parameters:
+      - in: path
+        name: id_reporte
+        schema:
+          type: integer
+        required: true
+      tags:
+      - caja
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
   /api/v1/caja/historial/export/:
     get:
       operationId: caja_historial_export_retrieve

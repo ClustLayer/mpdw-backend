@@ -4,6 +4,7 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
+from django.http import HttpResponse
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -184,10 +185,17 @@ class AnaliticaReportePdfView(APIView):
             return _err(exc, request)
         if data.get("estado") == "sin_procesar":
             return Response({"estado": "sin_procesar", "mensaje": MSG_SIN_PROCESAR}, status=400)
-        pdf = render_pdf_html(data)
-        if pdf[:4] == b"%PDF":
-            return Response(pdf, content_type="application/pdf", headers={"Content-Disposition": 'attachment; filename="reporte-analitica.pdf"'})
-        return Response(pdf, content_type="text/html; charset=utf-8")
+        try:
+            pdf = render_pdf_html(data)
+        except Exception:
+            pdf = b""
+        if not pdf or pdf[:4] != b"%PDF":
+            from apps.m09_analitica.pdf_render import _minimal_pdf_fallback
+
+            pdf = _minimal_pdf_fallback("Reporte analítica", str(data.get("meta", {})))
+        resp = HttpResponse(pdf, content_type="application/pdf")
+        resp["Content-Disposition"] = 'attachment; filename="reporte-analitica.pdf"'
+        return resp
 
 
 class AnaliticaClientesSegmentosView(APIView):
