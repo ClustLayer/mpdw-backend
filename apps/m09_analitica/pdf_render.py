@@ -1,4 +1,4 @@
-"""PDF del reporte (estilo demo) vía HTML + xhtml2pdf / WeasyPrint."""
+"""PDF del reporte (estilo demo) vía HTML + xhtml2pdf."""
 
 from __future__ import annotations
 
@@ -24,7 +24,12 @@ def _cop(n: float | int | None) -> str:
 def _num(n: float | int | None) -> str:
     if n is None:
         return "—"
-    return f"{round(float(n)):,.0f}".replace(",", ".")
+    if isinstance(n, list | dict):
+        return "—"
+    try:
+        return f"{round(float(n)):,.0f}".replace(",", ".")
+    except (TypeError, ValueError):
+        return "—"
 
 
 def _pct_cell(v: dict[str, Any] | float | int | None) -> str:
@@ -190,6 +195,55 @@ def _html_document(reporte: dict[str, Any]) -> str:
             f"WhatsApp promos: {_num(sitio.get('clicsWhatsappPromociones'))}"
         )
 
+    from apps.m09_analitica import pdf_charts as pc
+
+    v_lab, v_vals = pc.serie_from_periodo(graf.get("ventasPorPeriodo"))
+    g_lab, g_vals = pc.serie_from_periodo(graf.get("gastosPorPeriodo"))
+    labels = v_lab or g_lab
+    chart_ventas = pc.svg_vbars(
+        labels,
+        [("Ventas", pc.C_MAGENTA, v_vals if v_vals else [0.0] * len(labels))],
+    )
+    chart_gastos = pc.svg_vbars(
+        labels,
+        [("Gastos", pc.C_PLUM, g_vals if g_vals else [0.0] * len(labels))],
+    )
+    chart_cambio = pc.svg_change_bars(graf.get("cambioPct") or [])
+    chart_donut = pc.svg_donut(pc._kv(graf.get("gastosPorCategoria")))
+    chart_uni = pc.svg_hbars(pc._kv(graf.get("unidadesPorCategoria")), pc.C_CYAN)
+    chart_top = pc.svg_hbars(pc._kv(graf.get("topProductos")), pc.C_MAGENTA)
+    chart_bottom = pc.svg_hbars(pc._kv(graf.get("bottomProductos")), pc.C_SUN)
+    inv_ent = inv.get("entradasSalidas") or []
+    ent_lab = [str(x.get("etiqueta") or "") for x in inv_ent]
+    ent_e = [float(x.get("entradas") or 0) for x in inv_ent]
+    ent_s = [float(x.get("salidas") or 0) for x in inv_ent]
+    chart_inv = pc.svg_vbars(
+        ent_lab,
+        [
+            ("Entradas", pc.C_CYAN, ent_e),
+            ("Salidas", pc.C_MAGENTA, ent_s),
+        ],
+    )
+    chart_bajo = pc.svg_hbars(pc._kv(inv.get("bajoMinimoTop")), pc.C_MAGENTA)
+    chart_rot = pc.svg_hbars(pc._kv(inv.get("rotacionTop")), pc.C_PLUM)
+    sitio_mes = sitio.get("visitasPorMes") or []
+    s_lab, s_vals = pc.serie_from_periodo(sitio_mes)
+    chart_visitas = pc.svg_vbars(s_lab, [("Visitas", pc.C_CYAN, s_vals)])
+    chart_promo = pc.svg_hbars(pc._kv(sitio.get("promoClics")), pc.C_MAGENTA)
+    dev_top = pc.svg_hbars(pc._kv(dev.get("topProductos")), pc.C_PLUM)
+    d_lab, d_vals = pc.serie_from_periodo(dev.get("porMes"))
+    chart_dev_mes = pc.svg_vbars(d_lab, [("Devuelto", pc.C_MAGENTA, d_vals)])
+
+    mini_blocks = ""
+    for mini in graf.get("miniCategorias") or []:
+        if not isinstance(mini, dict):
+            continue
+        tit = _esc(mini.get("categoria") or "")
+        items = mini.get("items") or []
+        mini_blocks += (
+            f'<div class="mini"><h4>{tit}</h4>{pc.svg_hbars(pc._kv(items), pc.C_CYAN, limit=6)}</div>'
+        )
+
     return f"""<!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8"/>
 <title>Reporte analítica · Mundo Pinturas Diana</title>
@@ -217,6 +271,16 @@ table.bars td {{ padding: 3px 0; border-bottom: 1px dotted #e6d6e7; }}
 table.bars td.r {{ text-align: right; font-weight: bold; }}
 .muted {{ color: #888; font-style: italic; }}
 .footer {{ margin-top: 24px; font-size: 7pt; color: #7a6a7d; border-top: 1px solid #eadbea; padding-top: 8px; }}
+.page {{ page-break-before: always; padding-top: 8px; }}
+.hrow {{ display: flex; justify-content: space-between; font-size: 8pt; margin-top: 6px; }}
+.htrack {{ height: 6px; background: #f3e8f4; border-radius: 4px; margin-bottom: 4px; }}
+.hf {{ height: 6px; border-radius: 4px; }}
+.donut-wrap {{ display: table; width: 100%; }}
+.donut-wrap svg {{ display: inline-block; vertical-align: middle; }}
+.donut-legend {{ list-style: none; padding: 0; margin: 0; font-size: 8pt; display: inline-block; vertical-align: middle; }}
+.donut-legend .sw {{ display: inline-block; width: 8px; height: 8px; margin-right: 4px; }}
+.mini {{ margin: 10px 0; padding: 8px; border: 1px solid #eadbea; border-radius: 6px; }}
+.mini h4 {{ margin: 0 0 6px; color: #4A154B; font-size: 9pt; }}
 </style></head><body>
 <div class="cover">
   <p style="color:#ffc93c;font-weight:bold;margin:0;">MUNDO PINTURAS DIANA</p>
@@ -234,39 +298,55 @@ table.bars td.r {{ text-align: right; font-weight: bold; }}
 <h2>{'Desglose por mes' if monthly else 'Periodo seleccionado'}</h2>
 {_tabla_mensual(reporte)}
 
-<h2>Ventas y gastos</h2>
+<div class="page"><h2>Ventas y gastos</h2>
+<p class="blurb">Evolución y distribución de gastos (gráficos como en el panel).</p>
 <div class="cols2">
-  <div class="col">
-    <h3 style="font-size:10pt;color:#4A154B;">Ventas por periodo</h3>
-    {_serie_tabla(graf.get("ventasPorPeriodo"))}
-  </div>
-  <div class="col">
-    <h3 style="font-size:10pt;color:#4A154B;">Gastos por periodo</h3>
-    {_serie_tabla(graf.get("gastosPorPeriodo"))}
-  </div>
+  <div class="col"><h3 style="font-size:10pt;color:#4A154B;">Ventas por periodo</h3>{chart_ventas}</div>
+  <div class="col"><h3 style="font-size:10pt;color:#4A154B;">Gastos por periodo</h3>{chart_gastos}</div>
 </div>
+<h3 style="font-size:10pt;color:#4A154B;">Cambio porcentual mes a mes</h3>
+{chart_cambio}
 <h3 style="font-size:10pt;color:#4A154B;">Gastos por categoría</h3>
-{_rows_kv(graf.get("gastosPorCategoria"), 12)}
+{chart_donut}
+</div>
 
-<h2>Productos</h2>
-<p class="blurb">Top unidades vendidas (sin identificar clientes).</p>
-<h3 style="font-size:10pt;color:#4A154B;">Más vendidos</h3>
-{_rows_kv(graf.get("topProductos"))}
-<h3 style="font-size:10pt;color:#4A154B;">Por categoría</h3>
-{_rows_kv(graf.get("unidadesPorCategoria"))}
+<div class="page"><h2>Productos</h2>
+<p class="blurb">Unidades vendidas de productos normales.</p>
+<h3 style="font-size:10pt;color:#4A154B;">Unidades por categoría</h3>
+{chart_uni}
+<div class="cols2">
+  <div class="col"><h3 style="font-size:10pt;color:#4A154B;">Más vendidos</h3>{chart_top}</div>
+  <div class="col"><h3 style="font-size:10pt;color:#4A154B;">Menos vendidos</h3>{chart_bottom}</div>
+</div>
+{mini_blocks}
+</div>
 
-<h2>Devoluciones</h2>
-<p class="blurb">{_num(dev.get('conteo'))} devoluciones · {_cop(dev.get('valor'))} devuelto.</p>
-
-{_secciones_tipos_excluidos(tipos_excl, art)}
-
-<h2>Inventario</h2>
-<p class="blurb">Stock {_num(inv.get('unidadesEnStock'))} u. · Bajo mínimo: {_num(inv.get('bajoMinimo'))}.</p>
-<h3 style="font-size:10pt;color:#4A154B;">Entradas vs salidas</h3>
-{_entradas_salidas_tabla(inv.get("entradasSalidas"))}
-
-<h2>Sitio web</h2>
+<div class="page"><h2>Sitio web</h2>
 <p class="blurb">{sitio_txt}</p>
+<h3 style="font-size:10pt;color:#4A154B;">Visitas por periodo</h3>
+{chart_visitas}
+<h3 style="font-size:10pt;color:#4A154B;">Clics WhatsApp por promoción</h3>
+{chart_promo}
+</div>
+
+<div class="page"><h2>Inventario</h2>
+<p class="blurb">Stock {_num(inv.get('unidadesEnStock'))} u. · Bajo mínimo: {_num(inv.get('bajoMinimo') if not isinstance(inv.get('bajoMinimo'), list) else len(inv.get('bajoMinimoTop') or []))}.</p>
+<h3 style="font-size:10pt;color:#4A154B;">Entradas vs salidas</h3>
+{chart_inv}
+<div class="cols2">
+  <div class="col"><h3 style="font-size:10pt;color:#4A154B;">Bajo mínimo</h3>{chart_bajo}</div>
+  <div class="col"><h3 style="font-size:10pt;color:#4A154B;">Mayor rotación</h3>{chart_rot}</div>
+</div>
+</div>
+
+<div class="page"><h2>Devoluciones</h2>
+<p class="blurb">{_num(dev.get('conteo'))} devoluciones · {_cop(dev.get('valor'))} devuelto.</p>
+<h3 style="font-size:10pt;color:#4A154B;">Valor devuelto por periodo</h3>
+{chart_dev_mes}
+<h3 style="font-size:10pt;color:#4A154B;">Más devueltos</h3>
+{dev_top}
+{_secciones_tipos_excluidos(tipos_excl, art)}
+</div>
 
 <p class="footer">Mundo Pinturas Diana · Montos en COP · Reporte generado desde MPDW</p>
 </body></html>"""
@@ -307,7 +387,7 @@ def _minimal_pdf_fallback(title: str, text: str) -> bytes:
 def render_pdf_html(reporte: dict[str, Any]) -> bytes:
     html_doc = _html_document(reporte)
     try:
-        from xhtml2pdf import pisa  # type: ignore[import-untyped]
+        from xhtml2pdf import pisa  # type: ignore[import-not-found]
 
         out = io.BytesIO()
         err = pisa.CreatePDF(html_doc, dest=out, encoding="utf-8")
@@ -318,14 +398,6 @@ def render_pdf_html(reporte: dict[str, Any]) -> bytes:
             return data
     except Exception as exc:
         logger.warning("xhtml2pdf fallo: %s", exc)
-    try:
-        from weasyprint import HTML  # type: ignore[import-untyped]
-
-        data = HTML(string=html_doc).write_pdf()
-        if data[:4] == b"%PDF":
-            return data
-    except Exception as exc:
-        logger.warning("WeasyPrint fallo: %s", exc)
     meta = reporte.get("meta") or {}
     filtros = meta.get("filtros") or {}
     titulo = f"Analitica {filtros.get('desde', '')} - {filtros.get('hasta', '')}"

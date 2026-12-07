@@ -17,7 +17,7 @@ def agregar_sitio(desde: datetime, hasta: datetime) -> dict[str, Any]:
         "fecha_hora": {"$gte": desde.isoformat(), "$lte": hasta.isoformat()},
         "boton": {"$in": ["page_view", "whatsapp_cart", "whatsapp_promo"]},
     }
-    pipeline = [
+    pipeline: list[dict[str, Any]] = [
         {"$match": match},
         {"$group": {"_id": "$boton", "total": {"$sum": 1}}},
     ]
@@ -25,7 +25,7 @@ def agregar_sitio(desde: datetime, hasta: datetime) -> dict[str, Any]:
         row["_id"]: row["total"]
         for row in store.aggregate(COLECCION_INTERACCIONES, pipeline)
     }
-    promo_pipe = [
+    promo_pipe: list[dict[str, Any]] = [
         {"$match": {**match, "boton": "whatsapp_promo"}},
         {"$group": {"_id": "$id_promocion", "total": {"$sum": 1}}},
         {"$sort": {"total": -1}},
@@ -36,7 +36,7 @@ def agregar_sitio(desde: datetime, hasta: datetime) -> dict[str, Any]:
         for row in store.aggregate(COLECCION_INTERACCIONES, promo_pipe)
         if row.get("_id") is not None
     ]
-    mes_pipe = [
+    mes_pipe: list[dict[str, Any]] = [
         {"$match": {**match, "boton": "page_view"}},
         {"$project": {"ym": {"$substr": ["$fecha_hora", 0, 7]}}},
         {"$group": {"_id": "$ym", "total": {"$sum": 1}}},

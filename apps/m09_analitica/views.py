@@ -184,7 +184,10 @@ class AnaliticaReportePdfView(APIView):
         try:
             ctx = _ctx(request)
             svc = AnaliticaService()
-            data = svc.obtener_reporte(ctx, *_qp(request))
+            sede_raw, desde_raw, hasta_raw = _qp(request)
+            data = svc.obtener_reporte(
+                ctx, sede_raw=sede_raw, desde_raw=desde_raw, hasta_raw=hasta_raw
+            )
             if data.get("estado") == "sin_procesar":
                 return Response(
                     {"estado": "sin_procesar", "mensaje": MSG_SIN_PROCESAR},

@@ -87,7 +87,7 @@ table.grid td.r {{ text-align: right; font-weight: bold; color: #4A154B; }}
 </body></html>"""
 
     try:
-        from xhtml2pdf import pisa  # type: ignore[import-untyped]
+        from xhtml2pdf import pisa  # type: ignore[import-not-found]
 
         out = io.BytesIO()
         if not pisa.CreatePDF(html_doc, dest=out).err:

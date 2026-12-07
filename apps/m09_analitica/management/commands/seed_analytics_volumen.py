@@ -165,6 +165,8 @@ class Command(BaseCommand):
                             },
                         )
                         rep_cache[dia] = rep
+                    if rep.estado == "ABIERTO":
+                        continue
                     if not Gastos_caja.objects.filter(id_reporte_diario=rep).exists():
                         Gastos_caja.objects.create(
                             id_reporte_diario=rep,

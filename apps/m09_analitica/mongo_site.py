@@ -38,7 +38,7 @@ def _sitio_demo(filtros: FiltrosAnalitica) -> dict[str, Any]:
         {"etiqueta": f"Promoción {i}", "valor": random.randint(4, 48)}
         for i in range(1, 9)
     ]
-    promos.sort(key=lambda x: x["valor"], reverse=True)
+    promos.sort(key=lambda x: int(str(x.get("valor", 0))), reverse=True)
     return {
         "estado": "activo",
         "visitas": visitas,

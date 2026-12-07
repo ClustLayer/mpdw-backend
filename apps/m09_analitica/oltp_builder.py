@@ -79,7 +79,7 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
     entradas_b: dict[str, float] = defaultdict(float)
     salidas_b: dict[str, float] = defaultdict(float)
     total_costo = 0.0
-    prod_cache: dict[int, Productos] = {}
+    prod_cache: dict[int, Productos | None] = {}
     total_ventas = 0.0
     n_ventas = 0
     total_art = 0.0
@@ -247,7 +247,8 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
     for p in Productos.objects.filter(id_producto__in=list(units_p.keys())).select_related(
         "id_categoria"
     ):
-        prod_cat[p.id_producto] = p.id_categoria.nombre if p.id_categoria_id else "Sin categoría"
+        cat = p.id_categoria
+        prod_cat[p.id_producto] = cat.nombre if cat is not None else "Sin categoría"
     for cat, u in sorted(units_cat.items(), key=lambda x: x[1], reverse=True)[:6]:
         items_cat = [(pid, q) for pid, q in units_p.items() if q > 0 and prod_cat.get(pid) == cat]
         mini.append({"categoria": cat, "unidades": u, "items": bar_items(items_cat, 6)})

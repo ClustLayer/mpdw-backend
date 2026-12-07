@@ -34,7 +34,8 @@ class SalesReadAdapter(SalesReadPort):
 
     def total_ventas_efectivo_jornada(self, id_sede: int, fecha: date) -> Decimal:
         resumen = self.resumen_pagos_jornada(id_sede, fecha)
-        return resumen["efectivo"]
+        efectivo = resumen["efectivo"]
+        return efectivo if isinstance(efectivo, Decimal) else Decimal(efectivo)
 
     def resumen_pagos_jornada(self, id_sede: int, fecha: date) -> dict[str, Decimal | int]:
         facturas = self._facturas_jornada(id_sede, fecha)

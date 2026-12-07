@@ -82,6 +82,7 @@ def test_api_epic11_caja_flujo() -> None:
             "id_sede": sede.id_sede,
             "tipo": "gasto",
             "id_categoria": id_cat,
+            "id_concepto": id_con,
             "valor": "5000",
             "descripcion": "Agua",
         },

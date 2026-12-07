@@ -139,14 +139,21 @@ class GastosAhorrosView(APIView):
 
     def get(self, request: Request) -> Response:
         id_sede = int(request.query_params.get("id_sede") or 0)
+        pestana = str(request.query_params.get("pestana") or "gasto")
+        page = int(request.query_params.get("page") or 1)
+        page_size = int(request.query_params.get("page_size") or 15)
         try:
-            return Response(CajaEpic11Service().listar_gastos_ahorros(_ctx(request), id_sede))
+            return Response(
+                CajaEpic11Service().listar_gastos_ahorros(
+                    _ctx(request), id_sede, pestana=pestana, page=page, page_size=page_size
+                )
+            )
         except ReglaNegocioError as exc:
             return _err(exc, request)
 
     def post(self, request: Request) -> Response:
         try:
-            data = CajaEpic11Service().registrar_gasto_o_ahorro(
+            data = CajaEpic11Service().registrar_movimiento(
                 _ctx(request), request.data if isinstance(request.data, dict) else {}
             )
         except ReglaNegocioError as exc:

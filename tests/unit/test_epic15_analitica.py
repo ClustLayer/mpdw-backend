@@ -73,6 +73,46 @@ def test_olap_source_rechazada():
 
 
 @pytest.mark.unit
+def test_render_pdf_html_minimo():
+    from apps.m09_analitica.pdf_render import render_pdf_html
+
+    reporte = {
+        "estado": "listo",
+        "meta": {"filtros": {"desde": "2026-12-01", "hasta": "2026-12-06", "sede": "Todas"}},
+        "kpis": {
+            "ventasNetas": {"valor": 1_000_000, "variacion": 0.1},
+            "ticketPromedio": {"valor": 50_000, "variacion": 0},
+            "margenBruto": {"valor": 0.35, "variacion": 0},
+            "rotacion": {"valor": 2.1, "variacion": 0},
+        },
+        "graficos": {
+            "ventasPorPeriodo": [{"etiqueta": "Dic", "valor": 1_000_000}],
+            "gastosPorPeriodo": [{"etiqueta": "Dic", "valor": 100_000}],
+            "gastosPorCategoria": [{"etiqueta": "Insumos", "valor": 100_000}],
+            "topProductos": [{"etiqueta": "Pintura", "valor": 10}],
+            "unidadesPorCategoria": [{"etiqueta": "Vinilos", "valor": 8}],
+            "cambioPct": [],
+        },
+        "inventario": {
+            "unidadesEnStock": 100,
+            "bajoMinimo": 0,
+            "entradasSalidas": [],
+            "bajoMinimoTop": [],
+            "rotacionTop": [],
+        },
+        "sitio": {"estado": "activo", "visitas": 10},
+    }
+    pdf = render_pdf_html(reporte)
+    assert pdf[:4] == b"%PDF"
+    assert len(pdf) > 800
+    from apps.m09_analitica.pdf_render import _html_document
+
+    html_doc = _html_document(reporte)
+    assert "<svg" in html_doc
+    assert "Ventas por periodo" in html_doc
+
+
+@pytest.mark.unit
 def test_sanitizar_no_nombres_en_reporte():
     from apps.m09_analitica.services import _sanitizar_pii
 

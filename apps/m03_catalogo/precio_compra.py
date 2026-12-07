@@ -62,5 +62,7 @@ def ultimo_precio_compra_por_ids(product_ids: Iterable[int]) -> dict[int, Decima
     for row in movs:
         pid = int(row["id_inventario__id_producto_id"])
         if pid not in out:
-            out[pid] = row["costo_unitario"]
+            costo = row["costo_unitario"]
+            if costo is not None:
+                out[pid] = costo
     return out
