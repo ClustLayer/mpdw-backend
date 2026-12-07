@@ -69,7 +69,6 @@ class Productos(models.Model):
     nombre = models.CharField(max_length=255, db_column="nombre")
     descripcion = models.TextField(blank=True, default="", db_column="descripcion")
     unidad_medida = models.CharField(max_length=20, default="UND", db_column="unidad_medida")
-    precio_compra = models.DecimalField(max_digits=14, decimal_places=2, default=0, db_column="precio_compra")
     precio_venta = models.DecimalField(max_digits=14, decimal_places=2, db_column="precio_venta")
     iva_porcentaje = models.DecimalField(max_digits=5, decimal_places=2, default=0, db_column="iva_porcentaje")
     stock_minimo = models.PositiveIntegerField(default=0, db_column="stock_minimo")

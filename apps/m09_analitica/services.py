@@ -7,17 +7,21 @@ import os
 import re
 from typing import Any
 
-from contratos.dtos import AuthContext
-from contratos.excepciones import ReglaNegocioError
-
 from apps.m05_clientes.models import Clientes
-from apps.m09_analitica.cache_repo import borrar_reporte, borrar_todos_reportes, guardar_reporte, leer_reporte
+from apps.m09_analitica.cache_repo import (
+    borrar_reporte,
+    borrar_todos_reportes,
+    guardar_reporte,
+    leer_reporte,
+)
 from apps.m09_analitica.empty_payload import sin_procesar
-from apps.m09_analitica.filtros import FiltrosAnalitica, parse_filtros
+from apps.m09_analitica.filtros import parse_filtros
 from apps.m09_analitica.quota import consumir_cuota_procesar, usos_restantes_hoy
 from apps.m09_analitica.scope import validar_sede_filtro
 from apps.m09_analitica.sources.olap import OlapAnalyticsSource
 from apps.m09_analitica.sources.oltp import OltpAnalyticsSource
+from contratos.dtos import AuthContext
+from contratos.excepciones import ReglaNegocioError
 
 _PII_KEYS = re.compile(r"(nombre|apellido|documento|correo|telefono|email|usuario)", re.I)
 
@@ -134,7 +138,10 @@ class AnaliticaService:
 
 
 def _sanitizar_pii(data: dict[str, Any]) -> dict[str, Any]:
-    text = json.dumps(data, ensure_ascii=False)
+    try:
+        text = json.dumps(data, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return data
     if _PII_KEYS.search(text):
         # Eliminar patrones obvios de contacto en cadenas (defensa en profundidad)
         text = re.sub(r'"[^"]*@[^"]+"', '"***"', text)

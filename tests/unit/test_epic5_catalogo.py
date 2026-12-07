@@ -38,7 +38,6 @@ def _payload(cat, marca, tipo, **extra):
         "id_marca": marca.id_marca,
         "id_tipo_producto": tipo.id_tipo_producto,
         "unidad_medida": "UND",
-        "precio_compra": "10.00",
         "precio_venta": "20.00",
         "iva_porcentaje": "19",
         "stock_minimo": 2,
@@ -158,7 +157,7 @@ def test_reglas_extra_catalogo(ctx, params):
     with pytest.raises(ReglaNegocioError):
         svc.crear(ctx, _payload(cat, marca, tipo, codigo_producto="BAD", unidad_medida="ZZ"))
     with pytest.raises(ReglaNegocioError):
-        svc.crear(ctx, _payload(cat, marca, tipo, codigo_producto="NEG", precio_compra="-1"))
+        svc.crear(ctx, _payload(cat, marca, tipo, codigo_producto="NEG", precio_venta="-1"))
     lista = svc.listar("Vinilo", {"estado": "activo", "stock": "agotado"}, 1, 10, "-nombre")
     assert lista["total"] >= 0
     from io import BytesIO

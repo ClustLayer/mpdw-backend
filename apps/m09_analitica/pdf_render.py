@@ -141,7 +141,8 @@ def _html_document(reporte: dict[str, Any]) -> str:
     for i in range(0, len(kpi_cards), 3):
         row = kpi_cards[i : i + 3]
         inner = "".join(
-            f'<div class="kpi"><p class="l">{_esc(l)}</p><p class="v">{v}</p></div>' for l, v in row
+            f'<div class="kpi"><p class="l">{_esc(lbl)}</p><p class="v">{v}</p></div>'
+            for lbl, v in row
         )
         chunks.append(f'<div class="kpis">{inner}</div>')
     kpi_html = "".join(chunks)

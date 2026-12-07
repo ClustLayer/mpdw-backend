@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+from django.http import HttpResponse
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
-from django.http import HttpResponse
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -176,26 +176,38 @@ class AnaliticaReportePdfView(APIView):
         return [IsAuthenticated(), HasDynamicPermission()]
 
     @extend_schema(operation_id="analitica_reporte_pdf")
-    def get(self, request: Request) -> Response:
+    def get(self, request: Request) -> HttpResponse | Response:
         try:
             ctx = _ctx(request)
             svc = AnaliticaService()
             data = svc.obtener_reporte(ctx, *_qp(request))
+            if data.get("estado") == "sin_procesar":
+                return Response(
+                    {"estado": "sin_procesar", "mensaje": MSG_SIN_PROCESAR},
+                    status=400,
+                )
+            try:
+                pdf = render_pdf_html(data)
+            except Exception:
+                pdf = b""
+            if not pdf or pdf[:4] != b"%PDF":
+                from apps.m09_analitica.pdf_render import _minimal_pdf_fallback
+
+                meta = data.get("meta") or {}
+                titulo = f"Reporte analítica {meta.get('filtros', {})}"
+                pdf = _minimal_pdf_fallback(str(titulo), "Reporte generado.")
+            resp = HttpResponse(pdf, content_type="application/pdf")
+            resp["Content-Disposition"] = 'attachment; filename="reporte-analitica.pdf"'
+            return resp
         except ReglaNegocioError as exc:
             return _err(exc, request)
-        if data.get("estado") == "sin_procesar":
-            return Response({"estado": "sin_procesar", "mensaje": MSG_SIN_PROCESAR}, status=400)
-        try:
-            pdf = render_pdf_html(data)
         except Exception:
-            pdf = b""
-        if not pdf or pdf[:4] != b"%PDF":
             from apps.m09_analitica.pdf_render import _minimal_pdf_fallback
 
-            pdf = _minimal_pdf_fallback("Reporte analítica", str(data.get("meta", {})))
-        resp = HttpResponse(pdf, content_type="application/pdf")
-        resp["Content-Disposition"] = 'attachment; filename="reporte-analitica.pdf"'
-        return resp
+            pdf = _minimal_pdf_fallback("Reporte analítica", "No se pudo renderizar el contenido completo.")
+            resp = HttpResponse(pdf, content_type="application/pdf")
+            resp["Content-Disposition"] = 'attachment; filename="reporte-analitica.pdf"'
+            return resp
 
 
 class AnaliticaClientesSegmentosView(APIView):

@@ -13,7 +13,7 @@ from django.utils import timezone
 from apps.m01_identidad.models import Usuarios
 from apps.m02_sedes.models import Sedes
 from apps.m03_catalogo.models import Categorias_producto, Marcas, Productos, Tipos_producto
-from apps.m04_inventario.models import Inventarios
+from apps.m04_inventario.models import Inventarios, Movimientos_inventario
 from apps.m06_ventas.models import Detalle_factura, Facturas, Metodos_pago, Tipos_venta
 from apps.m08_caja.models import (
     Ahorros,
@@ -24,7 +24,6 @@ from apps.m08_caja.models import (
     Reportes_diarios,
     Transferencias_caja,
 )
-from apps.m04_inventario.models import Movimientos_inventario
 
 
 class Command(BaseCommand):
@@ -210,7 +209,9 @@ class Command(BaseCommand):
                                 cantidad=Decimal(random.randint(3, 18)),
                                 motivo="Compra demo analítica",
                                 referencia=f"AN-INV-{dia.isoformat()}",
-                                costo_unitario=inv_row.id_producto.precio_compra,
+                                costo_unitario=Decimal(
+                                    random.randint(5_000, max(6_000, int(inv_row.id_producto.precio_venta)))
+                                ),
                                 id_usuario=user,
                             )
                             Movimientos_inventario.objects.bulk_create([movs])
@@ -247,6 +248,10 @@ class Command(BaseCommand):
         if to_fix:
             Facturas.objects.bulk_update(to_fix, ["fecha_hora"], batch_size=500)
         id_by_num = dict(Facturas.objects.filter(numero_factura__in=nums).values_list("numero_factura", "id_factura"))
+        from apps.m03_catalogo.precio_compra import ultimo_precio_compra_por_ids
+
+        all_pids = [p.id_producto for _fac, lineas in zip(fac_batch, lineas_batch, strict=True) for p, _pv, _q in lineas]
+        costos = ultimo_precio_compra_por_ids(all_pids)
         detalles: list[Detalle_factura] = []
         for fac, lineas in zip(fac_batch, lineas_batch, strict=True):
             fid = id_by_num.get(fac.numero_factura)
@@ -259,7 +264,7 @@ class Command(BaseCommand):
                         id_producto=p,
                         cantidad=Decimal(q),
                         precio_unitario=pv,
-                        costo_unitario=p.precio_compra,
+                        costo_unitario=costos.get(p.id_producto, Decimal("0")),
                         subtotal=pv * Decimal(q),
                     )
                 )
@@ -301,7 +306,6 @@ class Command(BaseCommand):
                 codigo_producto=code,
                 defaults={
                     "nombre": f"Demo {tipo.nombre} {i}",
-                    "precio_compra": Decimal(random.randint(pmin // 2, pmax // 3)),
                     "precio_venta": Decimal(random.randint(pmin, pmax)),
                     "id_categoria": random.choice(cats),
                     "id_marca": marca,

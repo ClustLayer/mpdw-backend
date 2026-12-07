@@ -102,7 +102,7 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
                 cat_obj = getattr(d.id_producto, "id_categoria", None)
                 cat = cat_obj.nombre if cat_obj else "Sin categoría"
                 units_cat[cat] += qty
-                cu = _float(d.costo_unitario) or _float(d.id_producto.precio_compra)
+                cu = _float(d.costo_unitario)
                 cst = cu * qty
                 costo_b[bk] += cst
                 total_costo += cst

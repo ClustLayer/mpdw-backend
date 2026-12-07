@@ -310,7 +310,9 @@ SMTP_FROM_NAME = os.environ.get("SMTP_FROM_NAME", "Mundo Pinturas Diana")
 SMTP_USE_TLS = os.environ.get("SMTP_USE_TLS", "true").lower() in {"1", "true", "yes"}
 
 MONGODB_GENERAL_URI = os.environ.get("MONGODB_GENERAL_URI", "")
+MONGODB_GENERAL_URI_DB = os.environ.get("MONGODB_GENERAL_URI_DB", "mpdw_logs")
 MONGODB_INTERACTIONS_URI = os.environ.get("MONGODB_INTERACTIONS_URI", "")
+MONGODB_INTERACTIONS_URI_DB = os.environ.get("MONGODB_INTERACTIONS_URI_DB", "mpdw_interactions")
 MPDW_OBSERVABILITY_FAKE_MONGO = os.environ.get("MPDW_OBSERVABILITY_FAKE_MONGO", "").lower() in {
     "1",
     "true",

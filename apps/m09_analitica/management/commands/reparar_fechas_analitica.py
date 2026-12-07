@@ -49,7 +49,9 @@ class Command(BaseCommand):
             Facturas.objects.bulk_update(updates, ["fecha_hora"], batch_size=400)
         self.stdout.write(self.style.SUCCESS(f"Fechas actualizadas en {len(ids)} facturas."))
         if options.get("sitio"):
-            from apps.m09_analitica.management.commands.seed_analytics_volumen import Command as SeedCmd
+            from apps.m09_analitica.management.commands.seed_analytics_volumen import (
+                Command as SeedCmd,
+            )
 
             try:
                 SeedCmd()._seed_interacciones()

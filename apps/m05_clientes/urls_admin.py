@@ -1,6 +1,5 @@
 from django.urls import path
 
-from apps.m05_clientes.marketing_views import ClienteMarketingAutorizarView, ClienteMarketingRevocarView
 from apps.m05_clientes.admin_views import (
     ClienteAdminDetailView,
     ClienteAdminListCreateView,
@@ -11,6 +10,10 @@ from apps.m05_clientes.admin_views import (
     PlantillaClientesView,
     TipoClienteAdminView,
     TipoClienteDetalleView,
+)
+from apps.m05_clientes.marketing_views import (
+    ClienteMarketingAutorizarView,
+    ClienteMarketingRevocarView,
 )
 
 urlpatterns = [

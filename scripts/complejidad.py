@@ -12,7 +12,10 @@ LIMITE = 20
 def complejidad(nodo: ast.AST) -> int:
     total = 1
     for hijo in ast.walk(nodo):
-        if isinstance(hijo, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.With, ast.Assert)):
+        if isinstance(
+            hijo,
+            ast.If | ast.For | ast.AsyncFor | ast.While | ast.ExceptHandler | ast.With | ast.Assert,
+        ):
             total += 1
         elif isinstance(hijo, ast.BoolOp):
             total += max(len(hijo.values) - 1, 0)

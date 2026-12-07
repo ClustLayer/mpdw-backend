@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC
 from typing import Any
 
@@ -10,12 +11,22 @@ from django.utils import timezone
 from apps.m13_plataforma.observability.constants import COLECCION_INTERACCIONES
 from apps.m13_plataforma.observability.mongo_client import MongoStore, build_store
 
+logger = logging.getLogger(__name__)
+
 _cache: list[MongoStore | None] = []
 
 
 def _store_interactions() -> MongoStore | None:
     if not _cache:
-        _cache.append(build_store("MONGODB_INTERACTIONS_URI") or build_store("MONGODB_GENERAL_URI"))
+        store = build_store("MONGODB_INTERACTIONS_URI", default_db="mpdw_interactions")
+        if store is None:
+            store = build_store("MONGODB_GENERAL_URI", default_db="mpdw_logs")
+        if store is None:
+            logger.error(
+                "Interacciones no persistidas: configure MONGODB_INTERACTIONS_URI "
+                "o MONGODB_GENERAL_URI con su variable *_DB."
+            )
+        _cache.append(store)
     return _cache[0]
 
 
@@ -74,10 +85,14 @@ def registrar_lote(
     if not docs:
         return {"registrados": 0, "mensaje": "Sin eventos."}
     store = _store_interactions()
-    if store:
-        try:
-            store.insert_many(COLECCION_INTERACCIONES, docs)
-        except Exception:
-            # Nunca bloquear la UI por telemetría
-            return {"registrados": 0, "mensaje": "Telemetría diferida."}
+    if not store:
+        return {
+            "registrados": 0,
+            "mensaje": "Telemetría no disponible (Mongo no configurado).",
+        }
+    try:
+        store.insert_many(COLECCION_INTERACCIONES, docs)
+    except Exception:
+        logger.exception("Fallo al insertar interacciones en Mongo.")
+        return {"registrados": 0, "mensaje": "Telemetría diferida."}
     return {"registrados": len(docs), "mensaje": f"Se registraron {len(docs)} interacciones."}

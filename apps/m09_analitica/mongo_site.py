@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import os
+import random
 from typing import Any
 
 from django.conf import settings
-
-import random
 
 from apps.m09_analitica.buckets import make_buckets
 from apps.m09_analitica.empty_payload import sitio_bloqueado

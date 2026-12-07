@@ -502,7 +502,6 @@ def test_api_colores_producto(db):
         "id_marca": marca.id_marca,
         "id_tipo_producto": tipo.id_tipo_producto,
         "unidad_medida": "UND",
-        "precio_compra": "1000",
         "precio_venta": "2000",
         "iva_porcentaje": "19",
         "stock_minimo": 0,

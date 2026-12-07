@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import random
+from datetime import date
 from decimal import Decimal
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from datetime import date
 
 from apps.m01_identidad.models import Usuarios
 from apps.m08_caja.models import (
