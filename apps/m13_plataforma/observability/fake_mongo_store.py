@@ -31,15 +31,30 @@ class FakeMongoStore:
             if "$match" in stage:
                 filt = stage["$match"]
                 docs = [d for d in docs if _match_doc(d, filt)]
+            elif "$project" in stage:
+                proj = stage["$project"]
+                for d in docs:
+                    for field, expr in proj.items():
+                        if isinstance(expr, dict) and "$substr" in expr:
+                            src = str(expr["$substr"][0]).lstrip("$")
+                            start_i = int(expr["$substr"][1])
+                            length = int(expr["$substr"][2])
+                            d[field] = str(d.get(src, ""))[start_i : start_i + length]
+                        elif isinstance(expr, str) and expr.startswith("$"):
+                            d[field] = d.get(expr[1:])
             elif "$group" in stage:
                 spec = stage["$group"]
                 groups: dict[Any, dict[str, Any]] = {}
+                id_expr = spec["_id"]
                 for d in docs:
-                    key = d.get(spec["_id"]) if spec["_id"] != "$boton" else d.get("boton")
-                    if spec["_id"] == "$id_promocion":
-                        key = d.get("id_promocion")
-                    if spec["_id"] == "$boton":
+                    if id_expr == "$boton":
                         key = d.get("boton")
+                    elif id_expr == "$id_promocion":
+                        key = d.get("id_promocion")
+                    elif isinstance(id_expr, str) and id_expr.startswith("$"):
+                        key = d.get(id_expr[1:])
+                    else:
+                        key = d.get(id_expr)
                     g = groups.setdefault(key, {"_id": key, "total": 0})
                     g["total"] += 1
                 docs = list(groups.values())

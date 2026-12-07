@@ -39,6 +39,17 @@ ANALYTICS_D02_APROBADO = os.environ.get("ANALYTICS_D02_APROBADO", "false").lower
     "yes",
 }
 
+# 0 o negativo = cuota ilimitada (desarrollo local). Producción: ej. 3
+def _analytics_procesar_cuota() -> int:
+    raw = os.environ.get("ANALYTICS_PROCESAR_CUOTA_DIARIA", "3")
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return 3
+
+
+ANALYTICS_PROCESAR_CUOTA_DIARIA = _analytics_procesar_cuota()
+
 ALLOWED_HOSTS = [
     h.strip()
     for h in os.environ.get(

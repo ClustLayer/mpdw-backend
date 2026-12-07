@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -10,22 +11,29 @@ from typing import Any
 from django.db import connection
 from django.utils import timezone
 
+from apps.m03_catalogo.models import Productos
 from apps.m04_inventario.models import Inventarios, Movimientos_inventario
 from apps.m06_ventas.models import Facturas
 from apps.m09_analitica.buckets import bucket_key_for_day, make_buckets
+from apps.m09_analitica.caja_agg import _kpi_monto, _kpi_pct, agregar_caja
 from apps.m09_analitica.constants import STATEMENT_TIMEOUT_MS
 from apps.m09_analitica.empty_payload import esqueleto_reporte
-from apps.m09_analitica.filtros import FiltrosAnalitica, fin_dia_bogota, hoy_bogota, inicio_dia_bogota
+from apps.m09_analitica.filtros import (
+    FiltrosAnalitica,
+    fin_dia_bogota,
+    hoy_bogota,
+    inicio_dia_bogota,
+)
 from apps.m09_analitica.mongo_site import cargar_sitio
 from apps.m11_eventos.models import Eventos_novedades
-from apps.m03_catalogo.models import Productos
 
 _ESTADOS_VENTA = ("EMITIDA", "DEVOLUCION_PARCIAL")
 
 
 def _with_timeout() -> None:
     if connection.vendor == "postgresql":
-        connection.cursor().execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT_MS}ms';")
+        ms = int(os.environ.get("ANALYTICS_STATEMENT_TIMEOUT_MS", STATEMENT_TIMEOUT_MS))
+        connection.cursor().execute(f"SET LOCAL statement_timeout = '{ms}ms';")
 
 
 def _float(v: Decimal | float | int) -> float:
@@ -52,8 +60,11 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
     ret_cnt_b: dict[str, int] = defaultdict(int)
     ret_units_p: dict[int, float] = defaultdict(float)
     heatmap: dict[str, int] = defaultdict(int)
+    costo_b: dict[str, float] = defaultdict(float)
     entradas_b: dict[str, float] = defaultdict(float)
     salidas_b: dict[str, float] = defaultdict(float)
+    total_costo = 0.0
+    prod_cache: dict[int, Productos] = {}
     total_ventas = 0.0
     n_ventas = 0
     total_art = 0.0
@@ -78,7 +89,6 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
             continue
         excluir_comparacion = dia >= hoy
         rep = 0.0
-        tiene_rep = False
         for d in f.detalles.all():
             tipo = d.id_producto.id_tipo_producto
             afecta = tipo.afecta_venta_diaria if tipo else True
@@ -92,6 +102,10 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
                 cat_obj = getattr(d.id_producto, "id_categoria", None)
                 cat = cat_obj.nombre if cat_obj else "Sin categoría"
                 units_cat[cat] += qty
+                cu = _float(d.costo_unitario) or _float(d.id_producto.precio_compra)
+                cst = cu * qty
+                costo_b[bk] += cst
+                total_costo += cst
             else:
                 art_val_b[bk] += sub
                 art_u_b[bk] += int(_float(d.cantidad))
@@ -176,8 +190,10 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
         if p.stock_minimo > 0 and st < p.stock_minimo:
             below.append(
                 {
-                    "etiqueta": f"Producto #{p.id_producto}",
+                    "etiqueta": p.nombre[:56] or f"Producto #{p.id_producto}",
+                    "nombre": p.nombre,
                     "valor": st,
+                    "stock": st,
                     "minimo": p.stock_minimo,
                 }
             )
@@ -188,11 +204,20 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
         key=lambda x: x[1],
         reverse=True,
     )
+    def _nombre_producto(pid: int) -> str:
+        if pid not in prod_cache:
+            prod_cache[pid] = Productos.objects.filter(pk=pid).only("nombre", "codigo_producto").first()
+        p = prod_cache.get(pid)
+        if not p:
+            return f"SKU-{pid}"
+        nombre = (p.nombre or p.codigo_producto or f"SKU-{pid}")[:56]
+        return nombre
+
     def bar_items(items: list[tuple[int, float]], n: int, asc: bool = False) -> list[dict]:
         rows = sorted(items, key=lambda x: x[1], reverse=not asc)[:n]
         if asc:
             rows = sorted(items, key=lambda x: x[1])[:n]
-        return [{"etiqueta": f"SKU-{pid}", "valor": q} for pid, q in rows]
+        return [{"etiqueta": _nombre_producto(pid), "valor": q} for pid, q in rows]
 
     top10 = bar_items(ranked, 10)
     bottom10 = bar_items(ranked, 10, asc=True)
@@ -227,54 +252,87 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
                 if fi <= bh and ff >= bd:
                     b["eventos"].append(e.titulo)
 
+    caja = agregar_caja(filtros, sedes, keys)
+    gastos_b = caja["gastos_b"]
+    total_gastos = caja["total_gastos"]
+
     # tabla y gráficos ventas
     tabla = []
     cambio = []
     ventas_series = []
+    gastos_series = []
     prev_v: float | None = None
+    prev_g: float | None = None
     for b in buckets:
         k = b["clave"]
         v = ventas_b.get(k, 0.0)
         n = n_fact_b.get(k, 0)
+        g = gastos_b.get(k, 0.0)
+        ent = caja["entregas_b"].get(k, 0.0)
+        trf = caja["transf_b"].get(k, 0.0)
+        aho = caja["ahorros_b"].get(k, 0.0)
+        costo = costo_b.get(k, 0.0)
         ticket = v / n if n else None
+        margen = ((v - costo - g) / v * 100) if v > 0 else None
+        ratio = (g / v * 100) if v > 0 else None
         ventas_series.append({"etiqueta": b["etiqueta"], "valor": v, "evento": bool(b.get("eventos"))})
+        gastos_series.append({"etiqueta": b["etiqueta"], "valor": g, "evento": bool(b.get("eventos"))})
         fila = {
             "bucket": b["etiqueta"],
             "ventas": v,
             "numero": n,
             "ticket": ticket,
-            "gastos": None,
-            "entregas": None,
-            "transferencias": None,
-            "ahorros": None,
-            "margen": None,
-            "ratioGastos": None,
+            "gastos": g,
+            "entregas": ent,
+            "transferencias": trf,
+            "ahorros": aho,
+            "margen": margen,
+            "ratioGastos": ratio,
+            "eventos": b.get("eventos", []),
         }
         tabla.append(fila)
         cv = None
         if prev_v is not None and prev_v > 0:
             cv = ((v - prev_v) / prev_v) * 100
+        cg = None
+        if prev_g is not None and prev_g > 0:
+            cg = ((g - prev_g) / prev_g) * 100
         cambio.append(
-            {"etiqueta": b["etiqueta"], "ventasPct": cv, "gastosPct": None, "evento": bool(b.get("eventos"))}
+            {
+                "etiqueta": b["etiqueta"],
+                "ventasPct": cv,
+                "gastosPct": cg,
+                "evento": bool(b.get("eventos")),
+            }
         )
         prev_v = v
+        prev_g = g
 
     avg_monthly = total_ventas / max(1, len(buckets))
+    margen_total = (
+        ((total_ventas - total_costo - total_gastos) / total_ventas * 100) if total_ventas > 0 else None
+    )
+    ratio_total = (total_gastos / total_ventas * 100) if total_ventas > 0 else None
     base["kpis"] = {
-        "ventasNetas": {"valor": total_ventas, "estado": "disponible"},
-        "ticketPromedio": {"valor": total_ventas / n_ventas if n_ventas else None, "estado": "disponible"},
-        "promedioMensual": {"valor": avg_monthly, "estado": "disponible"},
-        "gastos": base["kpis"]["gastos"],
-        "entregas": base["kpis"]["entregas"],
-        "transferencias": base["kpis"]["transferencias"],
-        "ahorros": base["kpis"]["ahorros"],
-        "margen": base["kpis"]["margen"],
-        "ratioGastos": base["kpis"]["ratioGastos"],
+        "ventasNetas": _kpi_monto(total_ventas),
+        "ticketPromedio": _kpi_monto(total_ventas / n_ventas if n_ventas else 0),
+        "promedioMensual": _kpi_monto(avg_monthly),
+        "gastos": _kpi_monto(total_gastos),
+        "entregas": _kpi_monto(caja["total_entregas"]),
+        "transferencias": _kpi_monto(caja["total_transf"]),
+        "ahorros": _kpi_monto(caja["total_ahorros"]),
+        "margen": _kpi_pct(margen_total),
+        "ratioGastos": _kpi_pct(ratio_total),
         "cambioVentasPct": cambio[-1]["ventasPct"] if cambio else None,
-        "cambioGastosPct": None,
+        "cambioGastosPct": cambio[-1]["gastosPct"] if cambio else None,
     }
     base["tablaMensual"] = tabla
     base["graficos"]["ventasPorPeriodo"] = ventas_series
+    base["graficos"]["gastosPorPeriodo"] = gastos_series
+    base["graficos"]["gastosPorCategoria"] = [
+        {"etiqueta": k, "valor": v}
+        for k, v in sorted(caja["gastos_cat"].items(), key=lambda x: x[1], reverse=True)
+    ]
     base["graficos"]["unidadesPorCategoria"] = [
         {"etiqueta": k, "valor": v} for k, v in cat_bars
     ]
@@ -327,7 +385,7 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
         "bajoMinimoTop": below[:8],
         "rotacionTop": [
             {
-                "etiqueta": f"SKU-{pid}",
+                "etiqueta": _nombre_producto(pid),
                 "vendidas": q,
                 "stock": stock_by_prod.get(pid, 0),
             }
@@ -339,5 +397,8 @@ def construir_reporte_oltp(filtros: FiltrosAnalitica, sedes: list[int] | None) -
     base["eventos"] = evs
     base["sitio"] = cargar_sitio(filtros)
     base["clientes"]["estado"] = "disponible"
+    base["caja"] = {"estado": "disponible"}
+    base["domicilios"] = {"estado": "disponible", "conteo": 0}
+    base["facturacion"] = {"estado": "disponible"}
     base["meta"]["generatedAt"] = timezone.now().isoformat()
     return base

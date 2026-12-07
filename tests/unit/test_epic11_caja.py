@@ -146,9 +146,20 @@ def test_historial_export(ctx: AuthContext, sede: Sedes):
     svc.base_inicial_primera(ctx, sede.id_sede, "100000")
     hist = svc.historial(ctx, sede.id_sede, None, None)
     assert hist["items"]
+    assert hist["total"] >= 1
+    assert "sede" in hist["items"][0]
     nombre, datos, mime = svc.exportar_historial(ctx, sede.id_sede, "csv")
     assert nombre.endswith(".csv")
     assert datos and mime == "text/csv"
+
+
+@pytest.mark.unit
+@pytest.mark.django_db
+def test_historial_sin_sede_todas(ctx: AuthContext, sede: Sedes):
+    svc = CajaEpic11Service()
+    svc.base_inicial_primera(ctx, sede.id_sede, "100000")
+    hist = svc.historial(ctx, None, None, None)
+    assert hist["total"] >= 1
 
 
 @pytest.mark.unit

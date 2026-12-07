@@ -11,7 +11,7 @@ from contratos.dtos import AuthContext
 from contratos.excepciones import ReglaNegocioError
 
 from apps.m05_clientes.models import Clientes
-from apps.m09_analitica.cache_repo import guardar_reporte, leer_reporte
+from apps.m09_analitica.cache_repo import borrar_reporte, borrar_todos_reportes, guardar_reporte, leer_reporte
 from apps.m09_analitica.empty_payload import sin_procesar
 from apps.m09_analitica.filtros import FiltrosAnalitica, parse_filtros
 from apps.m09_analitica.quota import consumir_cuota_procesar, usos_restantes_hoy
@@ -23,7 +23,8 @@ _PII_KEYS = re.compile(r"(nombre|apellido|documento|correo|telefono|email|usuari
 
 
 class AnaliticaService:
-    def __init__(self) -> None:
+    def __init__(self, repo: Any | None = None) -> None:
+        self._repo_legacy = repo
         self._fuente = os.environ.get("ANALYTICS_SOURCE", "oltp").lower()
 
     def _source(self):
@@ -85,6 +86,7 @@ class AnaliticaService:
             "fuente": self._fuente,
             "fechaDatosHasta": filtros.hasta.isoformat(),
             "usosRestantesHoy": restantes,
+            "reporte": payload,
         }
 
     def segmentos_clientes(self, ctx: AuthContext) -> dict[str, Any]:
@@ -103,8 +105,29 @@ class AnaliticaService:
         del ctx
         return {"items": [], "mensaje": "Sin listados nominales en esta ejecución."}
 
+    def limpiar_cache(
+        self,
+        ctx: AuthContext,
+        *,
+        sede_raw: str | None,
+        desde_raw: str | None,
+        hasta_raw: str | None,
+        todos: bool = False,
+    ) -> dict[str, Any]:
+        if todos:
+            if not ctx.es_global:
+                raise ReglaNegocioError("Solo administración global puede limpiar toda la caché.", codigo="SEDE_PROHIBIDA")
+            n = borrar_todos_reportes()
+            return {"mensaje": "Se eliminaron todos los reportes en caché.", "eliminados": n}
+        filtros = parse_filtros(sede_raw=sede_raw, desde_raw=desde_raw, hasta_raw=hasta_raw)
+        validar_sede_filtro(ctx, filtros.id_sede)
+        borrar_reporte(filtros)
+        return {"mensaje": "Caché del rango eliminada. Vuelva a procesar para regenerar.", "eliminados": 1}
+
     def obtener_ventas(self):
         """Retrocompatibilidad tests legacy — delega en repositorio BI."""
+        if self._repo_legacy is not None:
+            return self._repo_legacy.obtener_resumen_ventas_diarias()
         from apps.m09_analitica.repositories import AnaliticaRepository
 
         return AnaliticaRepository().obtener_resumen_ventas_diarias()

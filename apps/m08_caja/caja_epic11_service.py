@@ -92,6 +92,24 @@ def _auditar(
     )
 
 
+def _flt_decimal(val: Decimal | None) -> float:
+    return float(val or 0)
+
+
+def _serializar_historial(r: Reportes_diarios) -> dict[str, Any]:
+    return {
+        "id_reporte_diario": r.id_reporte_diario,
+        "fecha": r.fecha.isoformat(),
+        "sede": r.id_sede.nombre if r.id_sede_id else "",
+        "base_inicial": _flt_decimal(r.base_inicial),
+        "entrega": _flt_decimal(r.total_entregas),
+        "efectivo_esperado": _flt_decimal(r.efectivo_esperado),
+        "efectivo_declarado": _flt_decimal(r.efectivo_declarado),
+        "diferencia": _flt_decimal(r.diferencia),
+        "estado": r.estado,
+    }
+
+
 def _serializar_reporte(r: Reportes_diarios) -> dict[str, Any]:
     return {
         "id_reporte_diario": r.id_reporte_diario,
@@ -705,25 +723,71 @@ class CajaEpic11Service:
         )
         return {"mensaje": msg.MSG_REAPERTURA, "reporte": _serializar_reporte(r)}
 
-    def historial(
-        self, ctx: AuthContext, id_sede: int, desde: str | None, hasta: str | None
-    ) -> dict[str, Any]:
-        _assert_sede(ctx, id_sede)
-        qs = Reportes_diarios.objects.filter(id_sede_id=id_sede).order_by("-fecha")
+    def _qs_historial(
+        self,
+        ctx: AuthContext,
+        id_sede: int | None,
+        desde: str | None,
+        hasta: str | None,
+        estado: str | None,
+    ):
+        qs = Reportes_diarios.objects.select_related("id_sede").order_by("-fecha", "-id_reporte_diario")
+        sede_id = int(id_sede or 0)
+        if sede_id > 0:
+            _assert_sede(ctx, sede_id)
+            qs = qs.filter(id_sede_id=sede_id)
+        elif not ctx.es_global:
+            if not ctx.sedes_asignadas:
+                raise ReglaNegocioError(msg.MSG_SEDE, codigo="NO_AUTORIZADO")
+            qs = qs.filter(id_sede_id__in=ctx.sedes_asignadas)
         if desde:
             qs = qs.filter(fecha__gte=desde)
         if hasta:
             qs = qs.filter(fecha__lte=hasta)
-        items = [_serializar_reporte(r) for r in qs[:60]]
-        return {"items": items, "mensaje": msg.MSG_HISTORIAL.format(n=len(items))}
+        if estado:
+            qs = qs.filter(estado=str(estado).upper())
+        return qs
+
+    def historial(
+        self,
+        ctx: AuthContext,
+        id_sede: int | None,
+        desde: str | None,
+        hasta: str | None,
+        *,
+        estado: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict[str, Any]:
+        page = max(1, int(page or 1))
+        page_size = min(100, max(1, int(page_size or 20)))
+        qs = self._qs_historial(ctx, id_sede, desde, hasta, estado)
+        total = qs.count()
+        offset = (page - 1) * page_size
+        items = [_serializar_historial(r) for r in qs[offset : offset + page_size]]
+        return {
+            "items": items,
+            "total": total,
+            "mensaje": msg.MSG_HISTORIAL.format(n=len(items)),
+        }
 
     def exportar_historial(
-        self, ctx: AuthContext, id_sede: int, formato: str
+        self,
+        ctx: AuthContext,
+        id_sede: int | None,
+        formato: str,
+        *,
+        desde: str | None = None,
+        hasta: str | None = None,
+        estado: str | None = None,
     ) -> tuple[str, bytes, str]:
-        data = self.historial(ctx, id_sede, None, None)
+        data = self.historial(
+            ctx, id_sede, desde, hasta, estado=estado, page=1, page_size=5000
+        )
         if not data["items"]:
             raise ReglaNegocioError(msg.MSG_HISTORIAL_VACIO, codigo="EXPORT_VACIO")
-        nombre = f"caja-historial-sede-{id_sede}.csv"
+        sede_suffix = int(id_sede or 0) if id_sede else "todas"
+        nombre = f"caja-historial-sede-{sede_suffix}.csv"
         buff = io.StringIO()
         writer = csv.DictWriter(buff, fieldnames=list(data["items"][0].keys()))
         writer.writeheader()

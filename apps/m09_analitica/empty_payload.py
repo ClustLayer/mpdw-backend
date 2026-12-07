@@ -10,16 +10,22 @@ from apps.m09_analitica.constants import CONTRACT_VERSION, EMPTY_SIN_PROCESAR_ES
 from apps.m09_analitica.filtros import FiltrosAnalitica, hoy_bogota
 
 
-def _modulo_pendiente() -> dict[str, str]:
-    return {"estado": "pendiente_modulo", "mensaje": "Pendiente de integración del módulo operativo."}
+def _kpi_cero() -> dict[str, Any]:
+    return {"valor": 0, "estado": "disponible"}
 
 
-def _margen_pendiente() -> dict[str, Any]:
+def _margen_cero() -> dict[str, Any]:
+    return {"estado": "disponible", "valor": 0, "porcentaje": 0}
+
+
+def _sitio_cero() -> dict[str, Any]:
     return {
-        "estado": "pendiente_etl",
-        "valor": None,
-        "porcentaje": None,
-        "mensaje": "El margen se calculará desde el kardex en la ejecución 2 (ETL).",
+        "estado": "activo",
+        "visitas": 0,
+        "clicsWhatsappCarrito": 0,
+        "clicsWhatsappPromociones": 0,
+        "visitasPorMes": [],
+        "promoClics": [],
     }
 
 
@@ -68,12 +74,12 @@ def esqueleto_reporte(
             "ventasNetas": {"valor": 0 if estado == "listo" else None, "estado": estado},
             "ticketPromedio": {"valor": None, "estado": estado},
             "promedioMensual": {"valor": 0 if estado == "listo" else None, "estado": estado},
-            "gastos": _modulo_pendiente(),
-            "entregas": _modulo_pendiente(),
-            "transferencias": _modulo_pendiente(),
-            "ahorros": _modulo_pendiente(),
-            "margen": _margen_pendiente(),
-            "ratioGastos": _modulo_pendiente(),
+            "gastos": _kpi_cero() if estado == "listo" else {"estado": estado, "valor": None},
+            "entregas": _kpi_cero() if estado == "listo" else {"estado": estado, "valor": None},
+            "transferencias": _kpi_cero() if estado == "listo" else {"estado": estado, "valor": None},
+            "ahorros": _kpi_cero() if estado == "listo" else {"estado": estado, "valor": None},
+            "margen": _margen_cero() if estado == "listo" else {"estado": estado, "valor": None},
+            "ratioGastos": _margen_cero() if estado == "listo" else {"estado": estado, "valor": None},
             "cambioVentasPct": None,
             "cambioGastosPct": None,
         },
@@ -90,7 +96,7 @@ def esqueleto_reporte(
             "miniCategorias": [],
             "heatmapDiaHora": [],
         },
-        "sitio": sitio_bloqueado() if estado != "listo" else sitio_bloqueado(),
+        "sitio": sitio_bloqueado() if estado != "listo" else _sitio_cero(),
         "inventario": {
             "unidadesEnStock": 0 if estado == "listo" else None,
             "bajoMinimo": 0 if estado == "listo" else None,
@@ -103,8 +109,8 @@ def esqueleto_reporte(
         "devoluciones": {"estado": "disponible" if estado == "listo" else "pendiente", "conteo": 0, "valor": 0, "porMes": [], "topProductos": []},
         "artisticos": {"valor": 0, "unidades": 0, "facturas": 0, "porMes": [], "top": [], "bottom": []},
         "clientes": {"estado": "disponible" if estado == "listo" else "pendiente", "activosMes": 0, "nuevosMes": 0, "pctAnonimas": 0, "retencion": [], "rfm": [], "top": []},
-        "caja": _modulo_pendiente(),
-        "domicilios": _modulo_pendiente(),
-        "facturacion": _modulo_pendiente(),
+        "caja": {"estado": "disponible" if estado == "listo" else estado},
+        "domicilios": {"estado": "disponible" if estado == "listo" else estado, "conteo": 0},
+        "facturacion": {"estado": "disponible" if estado == "listo" else estado},
         "eventos": [],
     }

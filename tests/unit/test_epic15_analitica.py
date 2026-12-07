@@ -6,7 +6,6 @@ import json
 import pytest
 from django.core.management import call_command
 
-from apps.m09_analitica.constants import PROCESAR_CUOTA_DIARIA
 from apps.m09_analitica.filtros import default_rango, hoy_bogota, parse_filtros
 from apps.m09_analitica.models import RptCuotaProcesar
 from apps.m09_analitica.quota import consumir_cuota_procesar
@@ -23,9 +22,20 @@ def test_parse_filtros_default_30_dias():
 
 @pytest.mark.unit
 @pytest.mark.django_db
-def test_cuota_procesar_cuarto_intento_429_logic():
+def test_cuota_ilimitada_env_cero(monkeypatch):
+    monkeypatch.setenv("ANALYTICS_PROCESAR_CUOTA_DIARIA", "0")
     hoy = hoy_bogota()
-    RptCuotaProcesar.objects.create(fecha_bogota=hoy, usos=PROCESAR_CUOTA_DIARIA)
+    RptCuotaProcesar.objects.create(fecha_bogota=hoy, usos=99)
+    ok, rest, retry = consumir_cuota_procesar()
+    assert ok and rest > 1000 and retry is None
+
+
+@pytest.mark.unit
+@pytest.mark.django_db
+def test_cuota_procesar_cuarto_intento_429_logic(monkeypatch):
+    monkeypatch.setenv("ANALYTICS_PROCESAR_CUOTA_DIARIA", "3")
+    hoy = hoy_bogota()
+    RptCuotaProcesar.objects.create(fecha_bogota=hoy, usos=3)
     ok, rest, retry = consumir_cuota_procesar()
     assert not ok and rest == 0 and retry and retry > 0
 

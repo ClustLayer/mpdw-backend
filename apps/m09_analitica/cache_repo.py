@@ -36,3 +36,14 @@ def leer_reporte(filtros: FiltrosAnalitica) -> dict[str, Any] | None:
     out = dict(row.payload_json)
     out.setdefault("estado", "listo")
     return out
+
+
+def borrar_reporte(filtros: FiltrosAnalitica) -> bool:
+    key = clave_cache(filtros)
+    n, _ = RptResultado.objects.filter(clave=key).delete()
+    return n > 0
+
+
+def borrar_todos_reportes() -> int:
+    n, _ = RptResultado.objects.all().delete()
+    return n

@@ -4,6 +4,36 @@ info:
   version: 1.0.0
   description: API REST transaccional para la gestión comercial y multi-sede de MPDW
 paths:
+  /api/v1/analitica/clientes/segmentos/:
+    get:
+      operationId: analitica_clientes_segmentos
+      tags:
+      - analitica
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/analitica/clientes/top/:
+    get:
+      operationId: analitica_clientes_top
+      tags:
+      - analitica
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/analitica/estado/:
+    get:
+      operationId: analitica_estado
+      tags:
+      - analitica
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
   /api/v1/analitica/interacciones/:
     post:
       operationId: analitica_interacciones_batch
@@ -12,6 +42,46 @@ paths:
       - analitica
       security:
       - {}
+      responses:
+        '200':
+          description: No response body
+  /api/v1/analitica/limpiar/:
+    post:
+      operationId: analitica_limpiar_cache
+      tags:
+      - analitica
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/analitica/procesar/:
+    post:
+      operationId: analitica_procesar
+      tags:
+      - analitica
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/analitica/reporte/:
+    get:
+      operationId: analitica_reporte
+      tags:
+      - analitica
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/analitica/reporte.pdf/:
+    get:
+      operationId: analitica_reporte_pdf
+      tags:
+      - analitica
+      security:
+      - jwtAuth: []
       responses:
         '200':
           description: No response body
@@ -1140,6 +1210,38 @@ paths:
       responses:
         '200':
           description: No response body
+  /api/v1/clientes/{id}/marketing/autorizar/:
+    post:
+      operationId: cliente_marketing_autorizar
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - clientes
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/clientes/{id}/marketing/revocar/:
+    post:
+      operationId: cliente_marketing_revocar
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - clientes
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
   /api/v1/clientes/exportar/:
     get:
       operationId: clientes_exportar_retrieve
@@ -1588,7 +1690,7 @@ paths:
       - name: page
         required: false
         in: query
-        description: A page number within the paginated result set.
+        description: Un número de página dentro del conjunto de resultados paginado.
         schema:
           type: integer
       - in: query
@@ -1599,7 +1701,7 @@ paths:
       - name: size
         required: false
         in: query
-        description: Number of results to return per page.
+        description: Número de resultados a devolver por página.
         schema:
           type: integer
       tags:

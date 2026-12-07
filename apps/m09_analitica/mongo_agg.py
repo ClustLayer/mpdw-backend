@@ -36,11 +36,31 @@ def agregar_sitio(desde: datetime, hasta: datetime) -> dict[str, Any]:
         for row in store.aggregate(COLECCION_INTERACCIONES, promo_pipe)
         if row.get("_id") is not None
     ]
+    mes_pipe = [
+        {"$match": {**match, "boton": "page_view"}},
+        {"$project": {"ym": {"$substr": ["$fecha_hora", 0, 7]}}},
+        {"$group": {"_id": "$ym", "total": {"$sum": 1}}},
+        {"$sort": {"_id": 1}},
+    ]
+    visitas_mes = [
+        {"etiqueta": _mes_label(row["_id"]), "valor": row["total"]}
+        for row in store.aggregate(COLECCION_INTERACCIONES, mes_pipe)
+        if row.get("_id")
+    ]
     return {
         "estado": "activo",
         "visitas": counts.get("page_view", 0),
         "clicsWhatsappCarrito": counts.get("whatsapp_cart", 0),
         "clicsWhatsappPromociones": counts.get("whatsapp_promo", 0),
-        "visitasPorMes": [],
+        "visitasPorMes": visitas_mes,
         "promoClics": promo,
     }
+
+
+def _mes_label(ym: str) -> str:
+    meses = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+    try:
+        y, m = ym.split("-")
+        return f"{meses[int(m) - 1]} {y[2:]}"
+    except (ValueError, IndexError):
+        return ym

@@ -293,12 +293,17 @@ class HistorialJornadasView(APIView):
 
     def get(self, request: Request) -> Response:
         try:
+            raw_sede = request.query_params.get("id_sede")
+            id_sede = int(raw_sede) if raw_sede and str(raw_sede).strip() else None
             return Response(
                 CajaEpic11Service().historial(
                     _ctx(request),
-                    int(request.query_params.get("id_sede") or 0),
+                    id_sede,
                     request.query_params.get("desde"),
                     request.query_params.get("hasta"),
+                    estado=request.query_params.get("estado"),
+                    page=int(request.query_params.get("page") or 1),
+                    page_size=int(request.query_params.get("page_size") or 20),
                 )
             )
         except ReglaNegocioError as exc:
@@ -312,8 +317,15 @@ class HistorialExportView(APIView):
     def get(self, request: Request) -> HttpResponse:
         formato = (request.query_params.get("formato") or "csv").lower()
         try:
+            raw_sede = request.query_params.get("id_sede")
+            id_sede = int(raw_sede) if raw_sede and str(raw_sede).strip() else None
             nombre, contenido, mime = CajaEpic11Service().exportar_historial(
-                _ctx(request), int(request.query_params.get("id_sede") or 0), formato
+                _ctx(request),
+                id_sede,
+                formato,
+                desde=request.query_params.get("desde"),
+                hasta=request.query_params.get("hasta"),
+                estado=request.query_params.get("estado"),
             )
         except ReglaNegocioError as exc:
             return Response({"codigo": exc.codigo, "mensaje": exc.mensaje}, status=400)

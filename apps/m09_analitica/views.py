@@ -138,6 +138,37 @@ class AnaliticaProcesarView(APIView):
             return _err(exc, request)
 
 
+class AnaliticaLimpiarView(APIView):
+    def get_permissions(self):
+        self.required_permission = PERM_VER
+        return [IsAuthenticated(), HasDynamicPermission()]
+
+    @extend_schema(operation_id="analitica_limpiar_cache")
+    def post(self, request: Request) -> Response:
+        try:
+            ctx = _ctx(request)
+            body = request.data if isinstance(request.data, dict) else {}
+            sede = body.get("sede") or request.query_params.get("sede")
+            desde = body.get("desde") or request.query_params.get("desde")
+            hasta = body.get("hasta") or request.query_params.get("hasta")
+            todos = str(body.get("todos") or request.query_params.get("todos") or "").lower() in {
+                "1",
+                "true",
+                "yes",
+            }
+            return Response(
+                AnaliticaService().limpiar_cache(
+                    ctx,
+                    sede_raw=str(sede) if sede is not None else None,
+                    desde_raw=desde,
+                    hasta_raw=hasta,
+                    todos=todos,
+                )
+            )
+        except ReglaNegocioError as exc:
+            return _err(exc, request)
+
+
 class AnaliticaReportePdfView(APIView):
     def get_permissions(self):
         self.required_permission = PERM_PDF
