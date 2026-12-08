@@ -78,7 +78,24 @@ def test_render_pdf_html_minimo():
 
     reporte = {
         "estado": "listo",
-        "meta": {"filtros": {"desde": "2026-12-01", "hasta": "2026-12-06", "sede": "Todas"}},
+        "meta": {
+            "modo": "mensual",
+            "filtros": {"desde": "2026-12-01", "hasta": "2026-12-06", "sede": "Todas"},
+        },
+        "tablaMensual": [
+            {
+                "bucket": "Dic 2026",
+                "ventas": 1_000_000,
+                "numero": 20,
+                "ticket": 50_000,
+                "gastos": 100_000,
+                "entregas": 50_000,
+                "transferencias": 10_000,
+                "ahorros": 5_000,
+                "margen": {"porcentaje": 35},
+                "ratioGastos": {"porcentaje": 10},
+            }
+        ],
         "kpis": {
             "ventasNetas": {"valor": 1_000_000, "variacion": 0.1},
             "ticketPromedio": {"valor": 50_000, "variacion": 0},
@@ -90,9 +107,22 @@ def test_render_pdf_html_minimo():
             "gastosPorPeriodo": [{"etiqueta": "Dic", "valor": 100_000}],
             "gastosPorCategoria": [{"etiqueta": "Insumos", "valor": 100_000}],
             "topProductos": [{"etiqueta": "Pintura", "valor": 10}],
+            "bottomProductos": [{"etiqueta": "X", "valor": 1}],
             "unidadesPorCategoria": [{"etiqueta": "Vinilos", "valor": 8}],
-            "cambioPct": [],
+            "cambioPct": [{"etiqueta": "Dic", "ventas": 5.0, "gastos": -1.0}],
+            "miniCategorias": [{"categoria": "Cat", "items": [{"etiqueta": "I", "valor": 2}]}],
         },
+        "devoluciones": {"conteo": 1, "valor": 5000, "topProductos": [], "porMes": []},
+        "tipos_excluidos_venta": [
+            {
+                "titulo": "ART",
+                "valor": 1000,
+                "unidades": 2,
+                "facturas": 1,
+                "top": [{"etiqueta": "P", "valor": 1}],
+                "porMes": [{"etiqueta": "Dic", "valor": 1000}],
+            }
+        ],
         "inventario": {
             "unidadesEnStock": 100,
             "bajoMinimo": 0,
@@ -108,8 +138,41 @@ def test_render_pdf_html_minimo():
     from apps.m09_analitica.pdf_render import _html_document
 
     html_doc = _html_document(reporte)
-    assert "<svg" in html_doc
+    assert 'class="hf"' in html_doc or 'class="vfill"' in html_doc
+    assert "TOTAL" in html_doc
     assert "Ventas por periodo" in html_doc
+
+
+@pytest.mark.unit
+@pytest.mark.django_db
+def test_analitica_servicio_procesar_y_cache(monkeypatch):
+    monkeypatch.setenv("ANALYTICS_PROCESAR_CUOTA_DIARIA", "0")
+    ctx = AuthContext(
+        id_usuario=1,
+        email="a@b.co",
+        rol_nombre="Administrador",
+        sedes_asignadas=(1,),
+        es_global=True,
+    )
+
+    class _FakeSource:
+        def build(self, filtros, sedes):
+            del filtros, sedes
+            return {
+                "meta": {"generatedAt": "2026-12-08T12:00:00", "filtros": {}},
+                "estado": "listo",
+                "kpis": {"ventasNetas": {"valor": 1}},
+            }
+
+    svc = AnaliticaService()
+    monkeypatch.setattr(svc, "_source", lambda: _FakeSource())
+    out = svc.procesar(ctx, sede_raw=None, desde_raw=None, hasta_raw=None)
+    assert out["reporte"]["estado"] == "listo"
+    assert svc.segmentos_clientes(ctx)["activosMes"] >= 0
+    assert svc.top_clientes(ctx)["items"] == []
+    svc.limpiar_cache(ctx, sede_raw=None, desde_raw=None, hasta_raw=None, todos=False)
+    cleared = svc.limpiar_cache(ctx, sede_raw=None, desde_raw=None, hasta_raw=None, todos=True)
+    assert cleared["eliminados"] >= 0
 
 
 @pytest.mark.unit

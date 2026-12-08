@@ -93,6 +93,56 @@ def test_registrar_movimiento_por_concepto(ctx: AuthContext, sede: Sedes):
 
 @pytest.mark.unit
 @pytest.mark.django_db
+def test_cuadre_base_cero_adicion_y_gasto(ctx: AuthContext, sede: Sedes):
+    svc = CajaEpic11Service()
+    svc.apertura_jornada(ctx, sede.id_sede)
+    svc.registrar_movimiento(
+        ctx,
+        {"id_sede": sede.id_sede, "tipo_movimiento": "adicion", "valor": "20000", "detalle": "fondo"},
+    )
+    cat = svc.crear_categoria(ctx, {"nombre": "G", "tipo_movimiento": "Gasto"})["item"]
+    con = svc.crear_concepto(
+        ctx,
+        {"nombre": "Gasto test", "id_categoria": cat["id_categoria_movimiento"], "valor_sugerido": "30000"},
+    )["item"]
+    svc.registrar_movimiento(
+        ctx,
+        {
+            "id_sede": sede.id_sede,
+            "tipo_movimiento": "gasto",
+            "id_concepto_movimiento": con["id_concepto_movimiento"],
+            "valor": "30000",
+            "detalle": "g",
+        },
+    )
+    cuadre = svc.cuadre_tiempo_real(ctx, sede.id_sede)
+    assert cuadre["base_inicial"] == 0.0
+    assert cuadre["adiciones"] == 20000.0
+    assert cuadre["gastos"] == 30000.0
+    assert cuadre["efectivo_esperado"] == -10000.0
+    cat_t = svc.crear_categoria(ctx, {"nombre": "Trf", "tipo_movimiento": "Transferencia"})["item"]
+    cuenta = Cuentas_bancarias.objects.create(
+        nombre="Test", banco="Nequi", tipo_cuenta="Nequi", numero="3001112233"
+    )
+    svc.registrar_transferencia(
+        ctx,
+        {
+            "id_sede": sede.id_sede,
+            "id_categoria": cat_t["id_categoria_movimiento"],
+            "id_cuenta_bancaria": cuenta.id_cuenta_bancaria,
+            "valor": "5000",
+            "referencia": "TRF-test",
+        },
+    )
+    lista = svc.listar_gastos_ahorros(ctx, sede.id_sede, pestana="todos")
+    tipos = {x["tipo_movimiento"] for x in lista["items"]}
+    assert {"adicion", "gasto", "transferencia"} <= tipos
+    solo_trf = svc.listar_gastos_ahorros(ctx, sede.id_sede, pestana="transferencia")
+    assert len(solo_trf["items"]) == 1
+
+
+@pytest.mark.unit
+@pytest.mark.django_db
 def test_jornada_vencida_se_cierra_y_cuadre_es_hoy(ctx: AuthContext, sede: Sedes):
     from apps.m01_identidad.models import Usuarios
 

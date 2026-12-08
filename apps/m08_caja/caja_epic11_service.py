@@ -221,6 +221,8 @@ class CajaEpic11Service:
             "efectivo_esperado": _flt_decimal(esperado),
             "ventas_registrada": r.venta_registrada is not None,
             "cantidad_ventas": int(resumen["cantidad"]),
+            "version_fila": r.version_fila,
+            "id_reporte_diario": r.id_reporte_diario,
         }
 
     def detalle_arqueo(self, ctx: AuthContext, id_reporte: int) -> dict[str, Any]:
@@ -476,9 +478,12 @@ class CajaEpic11Service:
             .order_by("-fecha")
             .first()
         )
-        base = (
-            ultimo.base_siguiente if ultimo and ultimo.base_siguiente is not None else Decimal("0")
-        )
+        base = Decimal("0")
+        if ultimo:
+            if ultimo.base_siguiente is not None:
+                base = ultimo.base_siguiente
+            elif ultimo.efectivo_declarado is not None:
+                base = ultimo.efectivo_declarado
         r = Reportes_diarios.objects.create(
             id_sede_id=id_sede,
             fecha=dia,
@@ -542,29 +547,7 @@ class CajaEpic11Service:
             raise ReglaNegocioError(msg.MSG_JORNADA_YA_ABIERTA, codigo="VALIDACION")
         if Reportes_diarios.objects.filter(id_sede_id=id_sede, fecha=dia).exists():
             raise ReglaNegocioError(msg.MSG_JORNADA_FECHA, codigo="VALIDACION")
-        ultimo = (
-            Reportes_diarios.objects.filter(id_sede_id=id_sede, estado="CERRADO")
-            .order_by("-fecha")
-            .first()
-        )
-        base = (
-            ultimo.base_siguiente if ultimo and ultimo.base_siguiente is not None else Decimal("0")
-        )
-        r = Reportes_diarios.objects.create(
-            id_sede_id=id_sede,
-            fecha=dia,
-            base_inicial=base,
-            estado="ABIERTO",
-            id_usuario_apertura_id=ctx.id_usuario,
-        )
-        _auditar(
-            ctx,
-            "APERTURA_JORNADA",
-            "Reportes_diarios",
-            r.id_reporte_diario,
-            f"Sede {id_sede}",
-            self._audit,
-        )
+        r = self._abrir_jornada_interna(ctx, id_sede, dia)
         return {"mensaje": msg.MSG_JORNADA_ABIERTA, "reporte": _serializar_reporte(r)}
 
     @transaction.atomic
@@ -745,14 +728,10 @@ class CajaEpic11Service:
                 "mensaje": msg.MSG_JORNADA_AUSENTE,
             }
 
-        def _serial_fila(row: Gastos_caja | Ahorros, tipo: str) -> dict[str, Any]:
-            usuario = ""
-            if getattr(row, "id_usuario_id", None):
-                usuario = getattr(row.id_usuario, "email", "") or ""
-            concepto_nombre = ""
-            id_con = getattr(row, "id_concepto_id", None)
-            if id_con and row.id_concepto:
-                concepto_nombre = row.id_concepto.nombre
+        def _serial_ga(row: Gastos_caja | Ahorros, tipo: str) -> dict[str, Any]:
+            usuario = getattr(row.id_usuario, "email", "") if row.id_usuario_id else ""
+            concepto_nombre = row.id_concepto.nombre if row.id_concepto_id and row.id_concepto else ""
+            id_con = row.id_concepto_id
             return {
                 "id": row.pk,
                 "id_movimiento": row.pk,
@@ -771,37 +750,87 @@ class CajaEpic11Service:
                 "version_fila": row.version_fila,
             }
 
-        modelo = Ahorros if pestana.strip().lower() == "ahorro" else Gastos_caja
-        tipo = "ahorro" if modelo is Ahorros else "gasto"
-        qs = (
-            modelo.objects.filter(id_reporte_diario=r, anulado=False)
-            .select_related("id_concepto", "id_usuario")
-            .order_by("-fecha_hora")
-        )
-        total = qs.count()
-        page = max(1, page)
-        page_size = min(max(1, page_size), 100)
-        start = (page - 1) * page_size
-        items = [_serial_fila(row, tipo) for row in qs[start : start + page_size]]
+        def _serial_adicion(row: Adiciones_base) -> dict[str, Any]:
+            usuario = getattr(row.id_usuario, "email", "") if row.id_usuario_id else ""
+            return {
+                "id": row.id_adicion,
+                "id_movimiento": row.id_adicion,
+                "tipo": "adicion",
+                "tipo_movimiento": "adicion",
+                "valor": str(row.valor),
+                "descripcion": row.motivo,
+                "detalle": row.motivo,
+                "concepto": "Adición de base",
+                "id_concepto_movimiento": None,
+                "anulado": row.anulado,
+                "fecha_hora": row.fecha_hora.isoformat(),
+                "usuario": usuario,
+                "bloqueado": True,
+                "editable": False,
+                "version_fila": 1,
+            }
+
+        def _serial_transf(row: Transferencias_caja) -> dict[str, Any]:
+            locked = not row.editable or row.origen == "VENTA"
+            return {
+                "id": row.id_transferencia,
+                "id_movimiento": row.id_transferencia,
+                "tipo": "transferencia",
+                "tipo_movimiento": "transferencia",
+                "valor": str(row.valor),
+                "descripcion": row.referencia,
+                "detalle": row.observaciones or row.referencia,
+                "concepto": "",
+                "id_concepto_movimiento": None,
+                "anulado": row.anulado,
+                "fecha_hora": row.fecha_hora.isoformat(),
+                "usuario": "",
+                "bloqueado": locked,
+                "editable": r.estado == "ABIERTO" and not locked and not row.anulado,
+                "version_fila": row.version_fila,
+            }
 
         gastos_rows = [
-            _serial_fila(row, "gasto")
+            _serial_ga(row, "gasto")
             for row in Gastos_caja.objects.filter(id_reporte_diario=r, anulado=False).select_related(
                 "id_concepto", "id_usuario"
             )
         ]
         ahorros_rows = [
-            _serial_fila(row, "ahorro")
+            _serial_ga(row, "ahorro")
             for row in Ahorros.objects.filter(id_reporte_diario=r, anulado=False).select_related(
                 "id_concepto", "id_usuario"
             )
         ]
+        all_rows: list[dict[str, Any]] = gastos_rows + ahorros_rows
+        all_rows.extend(
+            _serial_adicion(row)
+            for row in Adiciones_base.objects.filter(id_reporte_diario=r, anulado=False).select_related(
+                "id_usuario"
+            )
+        )
+        all_rows.extend(
+            _serial_transf(row)
+            for row in Transferencias_caja.objects.filter(
+                id_reporte_diario=r, anulado=False, origen="MANUAL"
+            )
+        )
+        all_rows.sort(key=lambda x: x["fecha_hora"], reverse=True)
+        p = (pestana or "todos").strip().lower()
+        if p in {"gasto", "ahorro", "adicion", "transferencia"}:
+            filtered = [x for x in all_rows if x["tipo_movimiento"] == p]
+        else:
+            filtered = all_rows
+        page = max(1, page)
+        page_size = min(max(1, page_size), 100)
+        start = (page - 1) * page_size
+        items = filtered[start : start + page_size]
 
         return {
             "gastos": gastos_rows,
             "ahorros": ahorros_rows,
             "items": items,
-            "total": total,
+            "total": len(filtered),
             "mensaje": msg.MSG_MOV_LISTADO,
         }
 
@@ -971,15 +1000,21 @@ class CajaEpic11Service:
     ) -> dict[str, Any]:
         _assert_sede(ctx, id_sede)
         r = self._reporte_abierto(ctx, id_sede)
-        if int(datos.get("version_fila") or 0) != r.version_fila:
+        vf = int(datos.get("version_fila") or 0)
+        if vf and vf != r.version_fila:
             raise ReglaNegocioError(MSG_CONCURRENCIA, codigo="CONCURRENCIA")
         r = self._recalcular_totales(r)
-        declarado = _dec(datos.get("efectivo_declarado"), positivo=False)
+        raw_decl = datos.get("efectivo_declarado")
+        if raw_decl in (None, "") and datos.get("efectivo_contado") not in (None, ""):
+            raw_decl = datos.get("efectivo_contado")
+        declarado = _dec(raw_decl, positivo=False)
         r.efectivo_declarado = declarado
         r.diferencia = declarado - (r.efectivo_esperado or Decimal("0"))
-        r.base_siguiente = datos.get("base_siguiente")
-        if r.base_siguiente not in (None, ""):
-            r.base_siguiente = _dec(r.base_siguiente, positivo=False)
+        bs = datos.get("base_siguiente")
+        if bs not in (None, ""):
+            r.base_siguiente = _dec(bs, positivo=False)
+        else:
+            r.base_siguiente = declarado
         r.observaciones_cierre = str(
             datos.get("observaciones") or datos.get("observaciones_cierre") or ""
         )[:5000]

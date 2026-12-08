@@ -116,10 +116,56 @@ def _tabla_mensual(reporte: dict[str, Any]) -> str:
             f"<td class='r'>{'—' if r.get('ratioGastos') is None else _pct_cell(r.get('ratioGastos'))}</td>"
             "</tr>"
         )
+    total_row = reporte.get("tablaMensualTotal")
+    if not total_row:
+        kpis = reporte.get("kpis") or {}
+
+        def _sum_key(key: str) -> float:
+            acc = 0.0
+            for r in rows:
+                v = r.get(key)
+                if v is not None:
+                    try:
+                        acc += float(v)
+                    except (TypeError, ValueError):
+                        pass
+            return acc
+
+        nsum = sum(int(r.get("numero") or 0) for r in rows)
+        ventas_t = _sum_key("ventas")
+        total_row = {
+            "bucket": "TOTAL",
+            "ventas": ventas_t,
+            "numero": nsum,
+            "ticket": (ventas_t / nsum) if nsum else kpis.get("ticketPromedio"),
+            "gastos": _sum_key("gastos"),
+            "entregas": _sum_key("entregas"),
+            "transferencias": _sum_key("transferencias"),
+            "ahorros": _sum_key("ahorros"),
+            "margen": kpis.get("margen"),
+            "ratioGastos": kpis.get("ratioGastos"),
+        }
+    t = total_row
+    body.append(
+        "<tr style='font-weight:bold;background:#f3e8f4;'>"
+        f"<td>{_esc(t.get('bucket', 'TOTAL'))}</td>"
+        f"<td class='r'>{_cop(t.get('ventas'))}</td>"
+        f"<td class='r'>{_num(t.get('numero'))}</td>"
+        f"<td class='r'>{_cop(t.get('ticket'))}</td>"
+        f"<td class='r'>{_cop(t.get('gastos')) if t.get('gastos') is not None else '—'}</td>"
+        f"<td class='r'>{_cop(t.get('entregas')) if t.get('entregas') is not None else '—'}</td>"
+        f"<td class='r'>{_cop(t.get('transferencias')) if t.get('transferencias') is not None else '—'}</td>"
+        f"<td class='r'>{_cop(t.get('ahorros')) if t.get('ahorros') is not None else '—'}</td>"
+        f"<td class='r'>{'—' if t.get('margen') is None else _pct_cell(t.get('margen'))}</td>"
+        f"<td class='r'>{'—' if t.get('ratioGastos') is None else _pct_cell(t.get('ratioGastos'))}</td>"
+        "</tr>"
+    )
     return f"<table class='grid'>{hdr}{''.join(body)}</table>"
 
 
-def _secciones_tipos_excluidos(tipos_excl: list[dict[str, Any]], art: dict[str, Any]) -> str:
+def _secciones_tipos_excluidos(
+    tipos_excl: list[dict[str, Any]], art: dict[str, Any], pc: Any
+) -> str:
     secciones = tipos_excl or []
     if not secciones and (art.get("valor") or art.get("unidades")):
         secciones = [
@@ -137,16 +183,26 @@ def _secciones_tipos_excluidos(tipos_excl: list[dict[str, Any]], art: dict[str, 
         titulo = _esc(sec.get("titulo") or f"PRODUCTOS {sec.get('referencia', '')}")
         out.append(f"<h2>{titulo}</h2>")
         out.append(
-            "<p class='blurb'>"
-            f"Valor {_cop(sec.get('valor'))} · {_num(sec.get('unidades'))} unidades · "
-            f"{_num(sec.get('facturas'))} facturas con { _esc(sec.get('referencia', 'tipo')) }."
-            "</p>"
+            pc.stat_grid(
+                [
+                    ("Valor vendido", _cop(sec.get("valor"))),
+                    ("Unidades", _num(sec.get("unidades"))),
+                    ("Facturas", _num(sec.get("facturas"))),
+                ]
+            )
         )
-        out.append(f"<h3 style='font-size:10pt;color:#4A154B;'>Mas vendidos</h3>{_rows_kv(sec.get('top'), 10)}")
-        out.append(
-            f"<h3 style='font-size:10pt;color:#4A154B;'>Unidades y valor por mes</h3>"
-            f"{_serie_tabla(sec.get('porMes'))}"
-        )
+        por_mes = sec.get("porMes") or []
+        lab_pm = [str(x.get("etiqueta") or "") for x in por_mes]
+        val_pm = []
+        for x in por_mes:
+            try:
+                val_pm.append(float(x.get("valor", 0)))
+            except (TypeError, ValueError):
+                val_pm.append(0.0)
+        out.append("<h3 style='font-size:10pt;color:#4A154B;'>Valor por mes</h3>")
+        out.append(pc.css_vbars(lab_pm, [("Valor", pc.C_MAGENTA, val_pm)]))
+        out.append("<h3 style='font-size:10pt;color:#4A154B;'>Mas vendidos</h3>")
+        out.append(pc.css_hbars(pc._kv(sec.get("top")), pc.C_CYAN, limit=10))
     return "".join(out)
 
 
@@ -228,9 +284,23 @@ def _html_document(reporte: dict[str, Any]) -> str:
     chart_rot = pc.svg_hbars(pc._kv(inv.get("rotacionTop")), pc.C_PLUM)
     sitio_mes = sitio.get("visitasPorMes") or []
     s_lab, s_vals = pc.serie_from_periodo(sitio_mes)
-    chart_visitas = pc.svg_vbars(s_lab, [("Visitas", pc.C_CYAN, s_vals)])
-    chart_promo = pc.svg_hbars(pc._kv(sitio.get("promoClics")), pc.C_MAGENTA)
-    dev_top = pc.svg_hbars(pc._kv(dev.get("topProductos")), pc.C_PLUM)
+    chart_visitas = pc.css_vbars(s_lab, [("Visitas", pc.C_CYAN, s_vals)])
+    chart_promo = pc.css_hbars(pc._kv(sitio.get("promoClics")), pc.C_MAGENTA)
+    dev_top = pc.css_hbars(pc._kv(dev.get("topProductos")), pc.C_PLUM)
+    sitio_stats = pc.stat_grid(
+        [
+            ("Visitas", _num(sitio.get("visitas"))),
+            ("WhatsApp carrito", _num(sitio.get("clicsWhatsappCarrito"))),
+            ("WhatsApp promos", _num(sitio.get("clicsWhatsappPromociones"))),
+        ]
+    )
+    inv_stats = pc.stat_grid(
+        [
+            ("Unidades en stock", _num(inv.get("unidadesEnStock"))),
+            ("Referencias bajo mínimo", _num(len(inv.get("bajoMinimoTop") or []))),
+            ("Rotación máx.", _num((inv.get("rotacionTop") or [{}])[0].get("valor") if inv.get("rotacionTop") else None)),
+        ]
+    )
     d_lab, d_vals = pc.serie_from_periodo(dev.get("porMes"))
     chart_dev_mes = pc.svg_vbars(d_lab, [("Devuelto", pc.C_MAGENTA, d_vals)])
 
@@ -281,6 +351,16 @@ table.bars td.r {{ text-align: right; font-weight: bold; }}
 .donut-legend .sw {{ display: inline-block; width: 8px; height: 8px; margin-right: 4px; }}
 .mini {{ margin: 10px 0; padding: 8px; border: 1px solid #eadbea; border-radius: 6px; }}
 .mini h4 {{ margin: 0 0 6px; color: #4A154B; font-size: 9pt; }}
+.stat-grid {{ width: 100%; margin: 8px 0; }}
+.stat {{ display: inline-block; width: 31%; border: 1px solid #e6d6e7; border-radius: 8px; padding: 8px; margin: 0 1% 8px 0; box-sizing: border-box; vertical-align: top; }}
+.stat .sl {{ margin: 0; font-size: 7pt; text-transform: uppercase; color: #7a6a7d; }}
+.stat .sv {{ margin: 4px 0 0; font-size: 11pt; font-weight: bold; color: #4A154B; }}
+.vchart .vl {{ font-size: 8pt; width: 72px; vertical-align: top; }}
+.vbar-row {{ margin-bottom: 4px; }}
+.vtrack {{ display: inline-block; width: 55%; height: 6px; background: #f3e8f4; border-radius: 4px; vertical-align: middle; }}
+.vfill {{ height: 6px; border-radius: 4px; }}
+.vn {{ font-size: 7pt; color: #7a6a7d; margin-right: 4px; }}
+.vv {{ font-size: 7pt; font-weight: bold; margin-left: 4px; }}
 </style></head><body>
 <div class="cover">
   <p style="color:#ffc93c;font-weight:bold;margin:0;">MUNDO PINTURAS DIANA</p>
@@ -323,6 +403,7 @@ table.bars td.r {{ text-align: right; font-weight: bold; }}
 
 <div class="page"><h2>Sitio web</h2>
 <p class="blurb">{sitio_txt}</p>
+{sitio_stats}
 <h3 style="font-size:10pt;color:#4A154B;">Visitas por periodo</h3>
 {chart_visitas}
 <h3 style="font-size:10pt;color:#4A154B;">Clics WhatsApp por promoción</h3>
@@ -330,7 +411,8 @@ table.bars td.r {{ text-align: right; font-weight: bold; }}
 </div>
 
 <div class="page"><h2>Inventario</h2>
-<p class="blurb">Stock {_num(inv.get('unidadesEnStock'))} u. · Bajo mínimo: {_num(inv.get('bajoMinimo') if not isinstance(inv.get('bajoMinimo'), list) else len(inv.get('bajoMinimoTop') or []))}.</p>
+<p class="blurb">Movimientos de stock en el periodo seleccionado.</p>
+{inv_stats}
 <h3 style="font-size:10pt;color:#4A154B;">Entradas vs salidas</h3>
 {chart_inv}
 <div class="cols2">
@@ -345,7 +427,7 @@ table.bars td.r {{ text-align: right; font-weight: bold; }}
 {chart_dev_mes}
 <h3 style="font-size:10pt;color:#4A154B;">Más devueltos</h3>
 {dev_top}
-{_secciones_tipos_excluidos(tipos_excl, art)}
+{_secciones_tipos_excluidos(tipos_excl, art, pc)}
 </div>
 
 <p class="footer">Mundo Pinturas Diana · Montos en COP · Reporte generado desde MPDW</p>
@@ -387,7 +469,7 @@ def _minimal_pdf_fallback(title: str, text: str) -> bytes:
 def render_pdf_html(reporte: dict[str, Any]) -> bytes:
     html_doc = _html_document(reporte)
     try:
-        from xhtml2pdf import pisa  # type: ignore[import-not-found]
+        from xhtml2pdf import pisa
 
         out = io.BytesIO()
         err = pisa.CreatePDF(html_doc, dest=out, encoding="utf-8")
