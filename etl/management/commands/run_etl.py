@@ -18,6 +18,13 @@ class Command(BaseCommand):
         parser.add_argument("--hasta", type=str, help="Fecha fin en formato AAAA-MM-DD")
 
     def handle(self, *args, **options):
+        self.stdout.write(
+            self.style.WARNING(
+                "DEPRECADO (1.4.3): use el servicio POST /api/v1/analitica/procesar/ y el ETL de mpdw-analytics (ejecución 2). "
+                "Este comando ya no escribe datos nuevos."
+            )
+        )
+        return
         # Determinar rango de fechas a procesar (por defecto: ultimos 7 dias en America/Bogota)
         hoy = timezone.localdate()
         fecha_desde = date.fromisoformat(options["desde"]) if options.get("desde") else (hoy - timedelta(days=7))

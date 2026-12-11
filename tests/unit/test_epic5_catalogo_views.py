@@ -43,7 +43,6 @@ def test_flujo_producto_api(db):
         "id_marca": marca.id_marca,
         "id_tipo_producto": tipo.id_tipo_producto,
         "unidad_medida": "LT",
-        "precio_compra": "5",
         "precio_venta": "9",
         "iva_porcentaje": "19",
         "stock_minimo": 1,

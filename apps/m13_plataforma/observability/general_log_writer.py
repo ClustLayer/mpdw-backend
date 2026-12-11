@@ -105,6 +105,10 @@ def get_general_log_writer() -> GeneralLogWriter:
     global _writer
     with _writer_lock:
         if _writer is None:
-            store = build_store("MONGODB_GENERAL_URI")
+            store = build_store("MONGODB_GENERAL_URI", default_db="mpdw_logs")
+            if store is None:
+                logger.error(
+                    "Logs generales desactivados: configure MONGODB_GENERAL_URI y MONGODB_GENERAL_URI_DB."
+                )
             _writer = GeneralLogWriter(store)
         return _writer

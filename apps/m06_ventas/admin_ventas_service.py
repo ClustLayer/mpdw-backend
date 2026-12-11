@@ -14,6 +14,10 @@ from apps.m01_identidad.models import Usuarios
 from apps.m01_identidad.services import PermissionService
 from apps.m02_sedes.models import Sedes
 from apps.m03_catalogo.models import Productos
+from apps.m03_catalogo.precio_compra import (
+    anotar_ultimo_precio_compra,
+    ultimo_precio_compra_por_ids,
+)
 from apps.m04_inventario.models import Inventarios, Movimientos_inventario
 from apps.m06_ventas import mensajes as msg
 from apps.m06_ventas.models import (
@@ -87,7 +91,9 @@ class AdminVentasService:
                 | Q(codigo_barras__icontains=texto)
             )
         items = []
-        for p in qs.select_related("id_tipo_producto").order_by("nombre")[:24]:
+        for p in anotar_ultimo_precio_compra(
+            qs.select_related("id_tipo_producto").order_by("nombre")[:24]
+        ):
             stock = None
             if p.inventario_habilitado:
                 inv = Inventarios.objects.filter(
@@ -102,7 +108,7 @@ class AdminVentasService:
                     "codigo_barras": p.codigo_barras or "",
                     "precio_venta": float(p.precio_venta),
                     "iva_porcentaje": float(p.iva_porcentaje or 0),
-                    "costo_unitario": float(p.precio_compra or 0),
+                    "costo_unitario": float(p.ultimo_precio_compra or 0),
                     "inventario_habilitado": p.inventario_habilitado,
                     "stock_disponible": stock,
                 }
@@ -149,6 +155,13 @@ class AdminVentasService:
 
     def _parse_lineas(self, lineas_in: list[dict[str, Any]]) -> list[dict[str, Any]]:
         lineas: list[dict[str, Any]] = []
+        pids = []
+        for ln in lineas_in:
+            try:
+                pids.append(int(ln["id_producto"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        costos = ultimo_precio_compra_por_ids(pids)
         for ln in lineas_in:
             cantidad = Decimal(str(ln.get("cantidad", 0)))
             if cantidad < 1 or cantidad != cantidad.to_integral_value():
@@ -170,7 +183,7 @@ class AdminVentasService:
                     "descuento_porcentaje": desc_pct,
                     "descuento_valor": desc_val,
                     "iva_porcentaje": producto.iva_porcentaje or Decimal("0"),
-                    "costo_unitario": producto.precio_compra or Decimal("0"),
+                    "costo_unitario": costos.get(pid, Decimal("0")),
                     "inventario_habilitado": producto.inventario_habilitado,
                 }
             )

@@ -11,8 +11,10 @@ from apps.m08_caja.epic11_admin_views import (
     CorregirMovimientoView,
     EntregasView,
     GastosAhorrosView,
+    HistorialDetalleView,
     HistorialExportView,
     HistorialJornadasView,
+    HistorialPdfView,
     JornadaActualView,
     JornadaAperturaView,
     JornadaBaseInicialView,
@@ -51,5 +53,7 @@ urlpatterns = [
     path("reporte/cierre/", ReporteCierreView.as_view(), name="caja-cierre"),
     path("reporte/reapertura/", ReporteReaperturaView.as_view(), name="caja-reapertura"),
     path("historial/", HistorialJornadasView.as_view(), name="caja-historial"),
+    path("historial/<int:id_reporte>/", HistorialDetalleView.as_view(), name="caja-historial-detalle"),
+    path("historial/<int:id_reporte>/pdf/", HistorialPdfView.as_view(), name="caja-historial-pdf"),
     path("historial/export/", HistorialExportView.as_view(), name="caja-historial-export"),
 ]

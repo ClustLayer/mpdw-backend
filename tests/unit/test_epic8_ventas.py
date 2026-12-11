@@ -67,7 +67,6 @@ def _producto_y_stock() -> tuple[Productos, Sedes, int, int]:
         id_marca=marca,
         id_tipo_producto=tipo,
         precio_venta=Decimal("10000"),
-        precio_compra=Decimal("7000"),
         unidad_medida="UND",
         inventario_habilitado=True,
     )

@@ -24,6 +24,7 @@ from apps.m08_caja.models import (
     Ahorros,
     Categorias_movimiento,
     Conceptos_movimiento,
+    Cuentas_bancarias,
     Entregas_dinero,
     Gastos_caja,
     Reportes_diarios,
@@ -92,6 +93,32 @@ def _auditar(
     )
 
 
+def _flt_decimal(val: Decimal | int | None) -> float:
+    return float(val or 0)
+
+
+def _as_decimal(val: Decimal | int | float | str | None) -> Decimal:
+    if val is None:
+        return Decimal("0")
+    if isinstance(val, Decimal):
+        return val
+    return Decimal(str(val))
+
+
+def _serializar_historial(r: Reportes_diarios) -> dict[str, Any]:
+    return {
+        "id_reporte_diario": r.id_reporte_diario,
+        "fecha": r.fecha.isoformat(),
+        "sede": r.id_sede.nombre if r.id_sede_id else "",
+        "base_inicial": _flt_decimal(r.base_inicial),
+        "entrega": _flt_decimal(r.total_entregas),
+        "efectivo_esperado": _flt_decimal(r.efectivo_esperado),
+        "efectivo_declarado": _flt_decimal(r.efectivo_declarado),
+        "diferencia": _flt_decimal(r.diferencia),
+        "estado": r.estado,
+    }
+
+
 def _serializar_reporte(r: Reportes_diarios) -> dict[str, Any]:
     return {
         "id_reporte_diario": r.id_reporte_diario,
@@ -120,6 +147,99 @@ class CajaEpic11Service:
     def __init__(self, audit: AuditService | None = None) -> None:
         self._audit = audit or AuditService()
         self._ventas = SalesReadAdapter()
+
+    def _sumas_jornada(self, r: Reportes_diarios) -> dict[str, Decimal]:
+        """Totales siempre desde tablas de movimientos de caja (HU 60–79)."""
+        rid = r.id_reporte_diario
+        gastos = self._sum(Gastos_caja, rid)
+        ahorros = self._sum(Ahorros, rid)
+        entregas = self._sum(Entregas_dinero, rid)
+        adiciones = (
+            Adiciones_base.objects.filter(id_reporte_diario_id=rid, anulado=False).aggregate(s=Sum("valor"))[
+                "s"
+            ]
+            or Decimal("0")
+        )
+        transf_manual = (
+            Transferencias_caja.objects.filter(
+                id_reporte_diario_id=rid, anulado=False, origen="MANUAL"
+            ).aggregate(s=Sum("valor"))["s"]
+            or Decimal("0")
+        )
+        return {
+            "gastos": gastos,
+            "ahorros": ahorros,
+            "entregas": entregas,
+            "adiciones": adiciones,
+            "transferencias": transf_manual,
+        }
+
+    def _nota_entrega(self, r: Reportes_diarios) -> str:
+        ent = (
+            Entregas_dinero.objects.filter(id_reporte_diario_id=r.id_reporte_diario, anulado=False)
+            .order_by("-fecha_hora")
+            .first()
+        )
+        if ent and getattr(ent, "descripcion", None):
+            return str(ent.descripcion)
+        return ""
+
+    def cuadre_desde_reporte(self, r: Reportes_diarios) -> dict[str, Any]:
+        r = Reportes_diarios.objects.select_related("id_sede").get(pk=r.pk)
+        resumen = self._ventas.resumen_pagos_jornada(r.id_sede_id, r.fecha)
+        ventas_pos = _as_decimal(resumen["efectivo"])
+        ventas_cuadre = (
+            _as_decimal(r.venta_registrada) if r.venta_registrada is not None else ventas_pos
+        )
+        movs = self._sumas_jornada(r)
+        esperado = calcular_efectivo_esperado(
+            r.base_inicial,
+            movs["adiciones"],
+            ventas_cuadre,
+            movs["transferencias"],
+            movs["gastos"],
+            movs["ahorros"],
+            movs["entregas"],
+            variante=VarianteCalculoEfectivo.VARIANTE_B,
+        )
+        return {
+            "fecha": r.fecha.isoformat(),
+            "id_sede": r.id_sede_id,
+            "sede": r.id_sede.nombre if r.id_sede_id else "",
+            "estado_jornada": r.estado,
+            "cerrado": r.estado == "CERRADO",
+            "base_inicial": _flt_decimal(r.base_inicial),
+            "ventas_efectivo": _flt_decimal(ventas_cuadre),
+            "ventas_transferencia": _flt_decimal(resumen["transferencia"]),
+            "ventas_tarjeta": _flt_decimal(resumen["tarjeta"]),
+            "adiciones": _flt_decimal(movs["adiciones"]),
+            "gastos": _flt_decimal(movs["gastos"]),
+            "ahorros": _flt_decimal(movs["ahorros"]),
+            "transferencias": _flt_decimal(movs["transferencias"]),
+            "entrega": _flt_decimal(movs["entregas"]),
+            "entrega_nota": self._nota_entrega(r),
+            "efectivo_esperado": _flt_decimal(esperado),
+            "ventas_registrada": r.venta_registrada is not None,
+            "cantidad_ventas": int(resumen["cantidad"]),
+            "version_fila": r.version_fila,
+            "id_reporte_diario": r.id_reporte_diario,
+        }
+
+    def detalle_arqueo(self, ctx: AuthContext, id_reporte: int) -> dict[str, Any]:
+        r = Reportes_diarios.objects.select_related("id_sede").filter(pk=id_reporte).first()
+        if not r:
+            raise ReglaNegocioError(msg.MSG_NO_ENCONTRADO, codigo="NO_ENCONTRADO")
+        _assert_sede(ctx, r.id_sede_id)
+        r = self._recalcular_totales(r)
+        cuadre = self.cuadre_desde_reporte(r)
+        return {
+            "id_reporte_diario": r.id_reporte_diario,
+            "cuadre": cuadre,
+            **cuadre,
+            "efectivo_declarado": _flt_decimal(r.efectivo_declarado),
+            "diferencia": _flt_decimal(r.diferencia),
+            "observaciones": (r.observaciones_cierre or r.observaciones or "").strip(),
+        }
 
     # —— Catálogos ——
     def listar_categorias(self, tipo: str | None, q: str) -> dict[str, Any]:
@@ -216,7 +336,8 @@ class CajaEpic11Service:
     def listar_conceptos(self, tipo: str | None, q: str) -> dict[str, Any]:
         qs = Conceptos_movimiento.objects.select_related("id_categoria").order_by("nombre")
         if tipo:
-            qs = qs.filter(id_categoria__tipo_movimiento=tipo)
+            tip = _norm_tipo_categoria(tipo) or tipo
+            qs = qs.filter(id_categoria__tipo_movimiento=tip)
         texto = (q or "").strip()
         if texto:
             qs = qs.filter(Q(nombre__icontains=texto) | Q(descripcion__icontains=texto))
@@ -227,7 +348,7 @@ class CajaEpic11Service:
                 "id_categoria": c.id_categoria_id,
                 "id_categoria_movimiento": c.id_categoria_id,
                 "categoria_nombre": c.id_categoria.nombre,
-                "tipo_movimiento": c.id_categoria.tipo_movimiento,
+                "tipo_movimiento": c.id_categoria.tipo_movimiento.lower(),
                 "valor_sugerido": str(c.valor_sugerido) if c.valor_sugerido is not None else None,
                 "descripcion": c.descripcion,
                 "detalle_sugerido": c.descripcion,
@@ -330,30 +451,39 @@ class CajaEpic11Service:
         return data
 
     # —— Jornada ——
-    def _reporte_abierto(self, id_sede: int) -> Reportes_diarios:
-        r = Reportes_diarios.objects.filter(id_sede_id=id_sede, estado="ABIERTO").first()
-        if not r:
-            raise ReglaNegocioError(msg.MSG_JORNADA_AUSENTE, codigo="JORNADA_CERRADA")
-        return r
+    def _cerrar_jornada_automatica(self, ctx: AuthContext, r: Reportes_diarios) -> None:
+        r = self._recalcular_totales(r)
+        esperado = r.efectivo_esperado or Decimal("0")
+        r.efectivo_declarado = esperado
+        r.diferencia = Decimal("0")
+        r.base_siguiente = esperado
+        r.observaciones_cierre = "Cierre automático — jornada vencida."
+        r.estado = "CERRADO"
+        r.fecha_cierre = timezone.now()
+        r.id_usuario_cierre_id = ctx.id_usuario
+        r.version_fila += 1
+        r.save()
+        _auditar(
+            ctx,
+            "CIERRE_AUTOMATICO_JORNADA",
+            "Reportes_diarios",
+            r.id_reporte_diario,
+            msg.MSG_CIERRE_AUTO,
+            self._audit,
+        )
 
-    @transaction.atomic
-    def apertura_jornada(
-        self, ctx: AuthContext, id_sede: int, fecha: date | None = None
-    ) -> dict[str, Any]:
-        _assert_sede(ctx, id_sede)
-        dia = fecha or timezone.localdate()
-        if Reportes_diarios.objects.filter(id_sede_id=id_sede, estado="ABIERTO").exists():
-            raise ReglaNegocioError(msg.MSG_JORNADA_YA_ABIERTA, codigo="VALIDACION")
-        if Reportes_diarios.objects.filter(id_sede_id=id_sede, fecha=dia).exists():
-            raise ReglaNegocioError(msg.MSG_JORNADA_FECHA, codigo="VALIDACION")
+    def _abrir_jornada_interna(self, ctx: AuthContext, id_sede: int, dia: date) -> Reportes_diarios:
         ultimo = (
             Reportes_diarios.objects.filter(id_sede_id=id_sede, estado="CERRADO")
             .order_by("-fecha")
             .first()
         )
-        base = (
-            ultimo.base_siguiente if ultimo and ultimo.base_siguiente is not None else Decimal("0")
-        )
+        base = Decimal("0")
+        if ultimo:
+            if ultimo.base_siguiente is not None:
+                base = ultimo.base_siguiente
+            elif ultimo.efectivo_declarado is not None:
+                base = ultimo.efectivo_declarado
         r = Reportes_diarios.objects.create(
             id_sede_id=id_sede,
             fecha=dia,
@@ -369,6 +499,55 @@ class CajaEpic11Service:
             f"Sede {id_sede}",
             self._audit,
         )
+        return r
+
+    @transaction.atomic
+    def _sincronizar_jornada_hoy(self, ctx: AuthContext, id_sede: int) -> None:
+        hoy = timezone.localdate()
+        vencidas = list(
+            Reportes_diarios.objects.select_for_update().filter(
+                id_sede_id=id_sede, estado="ABIERTO", fecha__lt=hoy
+            )
+        )
+        for r in vencidas:
+            self._cerrar_jornada_automatica(ctx, r)
+        if Reportes_diarios.objects.filter(id_sede_id=id_sede, fecha=hoy).exists():
+            return
+        if Reportes_diarios.objects.filter(id_sede_id=id_sede, estado="ABIERTO").exists():
+            return
+        self._abrir_jornada_interna(ctx, id_sede, hoy)
+
+    def _reporte_del_dia(self, ctx: AuthContext, id_sede: int) -> Reportes_diarios | None:
+        _assert_sede(ctx, id_sede)
+        self._sincronizar_jornada_hoy(ctx, id_sede)
+        hoy = timezone.localdate()
+        abierto = Reportes_diarios.objects.filter(
+            id_sede_id=id_sede, estado="ABIERTO", fecha=hoy
+        ).first()
+        if abierto:
+            return abierto
+        return Reportes_diarios.objects.filter(id_sede_id=id_sede, fecha=hoy).first()
+
+    def _reporte_abierto(self, ctx: AuthContext, id_sede: int) -> Reportes_diarios:
+        r = self._reporte_del_dia(ctx, id_sede)
+        if not r or r.estado != "ABIERTO":
+            raise ReglaNegocioError(
+                msg.MSG_JORNADA_CERRADA if r else msg.MSG_JORNADA_AUSENTE,
+                codigo="JORNADA_CERRADA",
+            )
+        return r
+
+    @transaction.atomic
+    def apertura_jornada(
+        self, ctx: AuthContext, id_sede: int, fecha: date | None = None
+    ) -> dict[str, Any]:
+        _assert_sede(ctx, id_sede)
+        dia = fecha or timezone.localdate()
+        if Reportes_diarios.objects.filter(id_sede_id=id_sede, estado="ABIERTO").exists():
+            raise ReglaNegocioError(msg.MSG_JORNADA_YA_ABIERTA, codigo="VALIDACION")
+        if Reportes_diarios.objects.filter(id_sede_id=id_sede, fecha=dia).exists():
+            raise ReglaNegocioError(msg.MSG_JORNADA_FECHA, codigo="VALIDACION")
+        r = self._abrir_jornada_interna(ctx, id_sede, dia)
         return {"mensaje": msg.MSG_JORNADA_ABIERTA, "reporte": _serializar_reporte(r)}
 
     @transaction.atomic
@@ -387,8 +566,7 @@ class CajaEpic11Service:
         return {"mensaje": msg.MSG_BASE_INICIAL, "reporte": _serializar_reporte(r)}
 
     def jornada_actual(self, ctx: AuthContext, id_sede: int) -> dict[str, Any]:
-        _assert_sede(ctx, id_sede)
-        r = Reportes_diarios.objects.filter(id_sede_id=id_sede, estado="ABIERTO").first()
+        r = self._reporte_del_dia(ctx, id_sede)
         if not r:
             return {"reporte": None, "mensaje": msg.MSG_JORNADA_AUSENTE}
         self._recalcular_totales(r)
@@ -403,27 +581,25 @@ class CajaEpic11Service:
     @transaction.atomic
     def _recalcular_totales(self, r: Reportes_diarios) -> Reportes_diarios:
         r = Reportes_diarios.objects.select_for_update().get(pk=r.pk)
-        r.total_gastos = self._sum(Gastos_caja, r.id_reporte_diario)
-        r.total_ahorros = self._sum(Ahorros, r.id_reporte_diario)
-        r.total_transferencias = self._sum(Transferencias_caja, r.id_reporte_diario)
-        r.total_entregas = self._sum(Entregas_dinero, r.id_reporte_diario)
-        r.base_adicional = Adiciones_base.objects.filter(
+        movs = self._sumas_jornada(r)
+        r.total_gastos = movs["gastos"]
+        r.total_ahorros = movs["ahorros"]
+        r.total_entregas = movs["entregas"]
+        r.base_adicional = movs["adiciones"]
+        r.total_transferencias = Transferencias_caja.objects.filter(
             id_reporte_diario_id=r.id_reporte_diario, anulado=False
         ).aggregate(s=Sum("valor"))["s"] or Decimal("0")
         ventas_pos = self._ventas.total_ventas_efectivo_jornada(r.id_sede_id, r.fecha)
         r.total_ventas = ventas_pos
         ventas_cuadre = r.venta_registrada if r.venta_registrada is not None else ventas_pos
-        transf_manual = Transferencias_caja.objects.filter(
-            id_reporte_diario_id=r.id_reporte_diario, anulado=False, origen="MANUAL"
-        ).aggregate(s=Sum("valor"))["s"] or Decimal("0")
         r.efectivo_esperado = calcular_efectivo_esperado(
             r.base_inicial,
-            r.base_adicional or Decimal("0"),
+            movs["adiciones"],
             ventas_cuadre,
-            transf_manual,
-            r.total_gastos,
-            r.total_ahorros,
-            r.total_entregas,
+            movs["transferencias"],
+            movs["gastos"],
+            movs["ahorros"],
+            movs["entregas"],
             variante=VarianteCalculoEfectivo.VARIANTE_B,
         )
         r.save(
@@ -440,10 +616,11 @@ class CajaEpic11Service:
         return r
 
     def cuadre_tiempo_real(self, ctx: AuthContext, id_sede: int) -> dict[str, Any]:
-        r = self._reporte_abierto(id_sede)
-        _assert_sede(ctx, id_sede)
+        r = self._reporte_del_dia(ctx, id_sede)
+        if not r:
+            raise ReglaNegocioError(msg.MSG_JORNADA_AUSENTE, codigo="JORNADA_CERRADA")
         r = self._recalcular_totales(r)
-        return {"mensaje": msg.MSG_CUADRE, "reporte": _serializar_reporte(r)}
+        return self.cuadre_desde_reporte(r)
 
     def _categoria_tipo(self, id_categoria: int, tipo: str) -> Categorias_movimiento:
         c = Categorias_movimiento.objects.filter(
@@ -453,14 +630,66 @@ class CajaEpic11Service:
             raise ReglaNegocioError(msg.MSG_CATEGORIA_TIPO, codigo="VALIDACION")
         return c
 
+    def _preparar_datos_movimiento(self, datos: dict[str, Any]) -> dict[str, Any]:
+        out = dict(datos)
+        id_con = out.get("id_concepto") or out.get("id_concepto_movimiento")
+        if id_con and not out.get("id_concepto"):
+            out["id_concepto"] = id_con
+        if out.get("detalle") and not out.get("descripcion"):
+            out["descripcion"] = out["detalle"]
+        if out.get("tipo_movimiento") and not out.get("tipo"):
+            out["tipo"] = str(out["tipo_movimiento"]).strip().lower()
+        tipo_raw = str(out.get("tipo") or out.get("tipo_movimiento") or "").strip().lower()
+        if id_con and tipo_raw in {"gasto", "ahorro", "transferencia"} and not out.get("id_categoria"):
+            concepto = (
+                Conceptos_movimiento.objects.select_related("id_categoria")
+                .filter(pk=int(id_con), estado=True)
+                .first()
+            )
+            if not concepto:
+                raise ReglaNegocioError(msg.MSG_VALIDACION, codigo="VALIDACION")
+            out["id_categoria"] = concepto.id_categoria_id
+            cat_tipo = concepto.id_categoria.tipo_movimiento
+            esperado = _norm_tipo_categoria(str(out.get("tipo") or out.get("tipo_movimiento") or ""))
+            if esperado and cat_tipo != esperado:
+                raise ReglaNegocioError(msg.MSG_CATEGORIA_TIPO, codigo="VALIDACION")
+            if not out.get("tipo"):
+                out["tipo"] = cat_tipo.lower()
+        return out
+
+    @transaction.atomic
+    def registrar_movimiento(self, ctx: AuthContext, datos: dict[str, Any]) -> dict[str, Any]:
+        d = self._preparar_datos_movimiento(datos)
+        tipo = str(d.get("tipo_movimiento") or d.get("tipo") or "gasto").strip().lower()
+        if tipo in {"gasto", "ahorro"}:
+            return self.registrar_gasto_o_ahorro(ctx, d)
+        if tipo == "transferencia":
+            if not d.get("referencia"):
+                d["referencia"] = timezone.now().strftime("CAJA-%Y%m%d%H%M%S")
+            if not d.get("id_cuenta_bancaria"):
+                cuenta = Cuentas_bancarias.objects.filter(estado=True).order_by("pk").first()
+                if not cuenta:
+                    raise ReglaNegocioError(msg.MSG_VALIDACION, codigo="VALIDACION")
+                d["id_cuenta_bancaria"] = cuenta.id_cuenta_bancaria
+            return self.registrar_transferencia(ctx, d)
+        if tipo == "adicion":
+            d.pop("id_concepto", None)
+            d.pop("id_categoria", None)
+            d["motivo"] = str(d.get("motivo") or d.get("descripcion") or "Adición de base")[:255]
+            return self.registrar_adicion(ctx, d)
+        raise ReglaNegocioError(msg.MSG_VALIDACION, codigo="VALIDACION")
+
     @transaction.atomic
     def registrar_gasto_o_ahorro(self, ctx: AuthContext, datos: dict[str, Any]) -> dict[str, Any]:
+        datos = self._preparar_datos_movimiento(datos)
         id_sede = int(datos.get("id_sede") or 0)
         _assert_sede(ctx, id_sede)
-        r = self._reporte_abierto(id_sede)
+        r = self._reporte_abierto(ctx, id_sede)
         tipo = (datos.get("tipo") or "gasto").strip().lower()
         if tipo not in {"gasto", "ahorro"}:
             raise ReglaNegocioError(msg.MSG_VALIDACION, codigo="VALIDACION")
+        if not datos.get("id_concepto"):
+            raise ReglaNegocioError(msg.MSG_CONCEPTO_REQUERIDO, codigo="VALIDACION")
         cat_tipo = "Gasto" if tipo == "gasto" else "Ahorro"
         cat = self._categoria_tipo(int(datos.get("id_categoria") or 0), cat_tipo)
         valor = _dec(datos.get("valor"))
@@ -479,36 +708,140 @@ class CajaEpic11Service:
         _auditar(ctx, f"REGISTRAR_{tipo.upper()}", modelo.__name__, row.pk, desc, self._audit)
         return {"mensaje": msg.MSG_MOV_REGISTRADO, "id": row.pk, "tipo": tipo}
 
-    def listar_gastos_ahorros(self, ctx: AuthContext, id_sede: int) -> dict[str, Any]:
-        _assert_sede(ctx, id_sede)
-        r = Reportes_diarios.objects.filter(id_sede_id=id_sede, estado="ABIERTO").first()
-        if not r:
-            return {"gastos": [], "ahorros": [], "mensaje": msg.MSG_JORNADA_AUSENTE}
+    def listar_gastos_ahorros(
+        self,
+        ctx: AuthContext,
+        id_sede: int,
+        *,
+        pestana: str = "gasto",
+        page: int = 1,
+        page_size: int = 15,
+    ) -> dict[str, Any]:
+        try:
+            r = self._reporte_abierto(ctx, id_sede)
+        except ReglaNegocioError:
+            return {
+                "gastos": [],
+                "ahorros": [],
+                "items": [],
+                "total": 0,
+                "mensaje": msg.MSG_JORNADA_AUSENTE,
+            }
 
-        def _rows(model: type[_Model], tipo: str) -> list[dict[str, Any]]:
-            return [
-                {
-                    "id": row.pk,
-                    "tipo": tipo,
-                    "valor": str(row.valor),
-                    "descripcion": row.descripcion,
-                    "anulado": row.anulado,
-                    "fecha_hora": row.fecha_hora.isoformat(),
-                }
-                for row in model.objects.filter(id_reporte_diario=r).order_by("-fecha_hora")  # type: ignore[attr-defined]
-            ]
+        def _serial_ga(row: Gastos_caja | Ahorros, tipo: str) -> dict[str, Any]:
+            usuario = getattr(row.id_usuario, "email", "") if row.id_usuario_id else ""
+            concepto_nombre = row.id_concepto.nombre if row.id_concepto_id and row.id_concepto else ""
+            id_con = row.id_concepto_id
+            return {
+                "id": row.pk,
+                "id_movimiento": row.pk,
+                "tipo": tipo,
+                "tipo_movimiento": tipo,
+                "valor": str(row.valor),
+                "descripcion": row.descripcion,
+                "detalle": row.descripcion,
+                "concepto": concepto_nombre,
+                "id_concepto_movimiento": id_con,
+                "anulado": row.anulado,
+                "fecha_hora": row.fecha_hora.isoformat(),
+                "usuario": usuario,
+                "bloqueado": False,
+                "editable": r.estado == "ABIERTO" and not row.anulado,
+                "version_fila": row.version_fila,
+            }
+
+        def _serial_adicion(row: Adiciones_base) -> dict[str, Any]:
+            usuario = getattr(row.id_usuario, "email", "") if row.id_usuario_id else ""
+            return {
+                "id": row.id_adicion,
+                "id_movimiento": row.id_adicion,
+                "tipo": "adicion",
+                "tipo_movimiento": "adicion",
+                "valor": str(row.valor),
+                "descripcion": row.motivo,
+                "detalle": row.motivo,
+                "concepto": "Adición de base",
+                "id_concepto_movimiento": None,
+                "anulado": row.anulado,
+                "fecha_hora": row.fecha_hora.isoformat(),
+                "usuario": usuario,
+                "bloqueado": True,
+                "editable": False,
+                "version_fila": 1,
+            }
+
+        def _serial_transf(row: Transferencias_caja) -> dict[str, Any]:
+            locked = not row.editable or row.origen == "VENTA"
+            return {
+                "id": row.id_transferencia,
+                "id_movimiento": row.id_transferencia,
+                "tipo": "transferencia",
+                "tipo_movimiento": "transferencia",
+                "valor": str(row.valor),
+                "descripcion": row.referencia,
+                "detalle": row.observaciones or row.referencia,
+                "concepto": "",
+                "id_concepto_movimiento": None,
+                "anulado": row.anulado,
+                "fecha_hora": row.fecha_hora.isoformat(),
+                "usuario": "",
+                "bloqueado": locked,
+                "editable": r.estado == "ABIERTO" and not locked and not row.anulado,
+                "version_fila": row.version_fila,
+            }
+
+        gastos_rows = [
+            _serial_ga(row, "gasto")
+            for row in Gastos_caja.objects.filter(id_reporte_diario=r, anulado=False).select_related(
+                "id_concepto", "id_usuario"
+            )
+        ]
+        ahorros_rows = [
+            _serial_ga(row, "ahorro")
+            for row in Ahorros.objects.filter(id_reporte_diario=r, anulado=False).select_related(
+                "id_concepto", "id_usuario"
+            )
+        ]
+        all_rows: list[dict[str, Any]] = gastos_rows + ahorros_rows
+        all_rows.extend(
+            _serial_adicion(row)
+            for row in Adiciones_base.objects.filter(id_reporte_diario=r, anulado=False).select_related(
+                "id_usuario"
+            )
+        )
+        all_rows.extend(
+            _serial_transf(row)
+            for row in Transferencias_caja.objects.filter(
+                id_reporte_diario=r, anulado=False, origen="MANUAL"
+            )
+        )
+        all_rows.sort(key=lambda x: x["fecha_hora"], reverse=True)
+        p = (pestana or "todos").strip().lower()
+        if p in {"gasto", "ahorro", "adicion", "transferencia"}:
+            filtered = [x for x in all_rows if x["tipo_movimiento"] == p]
+        else:
+            filtered = all_rows
+        page = max(1, page)
+        page_size = min(max(1, page_size), 100)
+        start = (page - 1) * page_size
+        items = filtered[start : start + page_size]
 
         return {
-            "gastos": _rows(Gastos_caja, "gasto"),
-            "ahorros": _rows(Ahorros, "ahorro"),
+            "gastos": gastos_rows,
+            "ahorros": ahorros_rows,
+            "items": items,
+            "total": len(filtered),
             "mensaje": msg.MSG_MOV_LISTADO,
         }
 
     @transaction.atomic
     def registrar_transferencia(self, ctx: AuthContext, datos: dict[str, Any]) -> dict[str, Any]:
+        datos = self._preparar_datos_movimiento(datos)
         id_sede = int(datos.get("id_sede") or 0)
         _assert_sede(ctx, id_sede)
-        r = self._reporte_abierto(id_sede)
+        r = self._reporte_abierto(ctx, id_sede)
+        if datos.get("id_concepto") and not datos.get("id_categoria"):
+            datos = self._preparar_datos_movimiento(datos)
         cat = self._categoria_tipo(int(datos.get("id_categoria") or 0), "Transferencia")
         cuenta = AdminCajaService().cuenta_activa(int(datos.get("id_cuenta_bancaria") or 0))
         valor = _dec(datos.get("valor"))
@@ -560,7 +893,7 @@ class CajaEpic11Service:
     def registrar_adicion(self, ctx: AuthContext, datos: dict[str, Any]) -> dict[str, Any]:
         id_sede = int(datos.get("id_sede") or 0)
         _assert_sede(ctx, id_sede)
-        r = self._reporte_abierto(id_sede)
+        r = self._reporte_abierto(ctx, id_sede)
         a = Adiciones_base.objects.create(
             id_reporte_diario=r,
             valor=_dec(datos.get("valor")),
@@ -574,7 +907,7 @@ class CajaEpic11Service:
     def registrar_entrega(self, ctx: AuthContext, datos: dict[str, Any]) -> dict[str, Any]:
         id_sede = int(datos.get("id_sede") or 0)
         _assert_sede(ctx, id_sede)
-        r = self._reporte_abierto(id_sede)
+        r = self._reporte_abierto(ctx, id_sede)
         valor = _dec(datos.get("valor"), positivo=False)
         if valor < 0:
             raise ReglaNegocioError(msg.MSG_ENTREGA_NEG, codigo="VALIDACION")
@@ -611,8 +944,16 @@ class CajaEpic11Service:
         if rep.estado != "ABIERTO":
             raise ReglaNegocioError(msg.MSG_JORNADA_CERRADA, codigo="JORNADA_CERRADA")
         _assert_sede(ctx, rep.id_sede_id)
-        if int(datos.get("version_fila") or 0) != row.version_fila:
+        if datos.get("eliminar"):
+            datos["anulado"] = True
+        vf = int(datos.get("version_fila") or 0)
+        if vf and vf != row.version_fila:
             raise ReglaNegocioError(MSG_CONCURRENCIA, codigo="CONCURRENCIA")
+        if datos.get("detalle") and not datos.get("descripcion"):
+            datos["descripcion"] = datos["detalle"]
+        id_con = datos.get("id_concepto") or datos.get("id_concepto_movimiento")
+        if id_con and hasattr(row, "id_concepto_id"):
+            row.id_concepto_id = int(id_con)
         if "valor" in datos and hasattr(row, "valor"):
             row.valor = _dec(datos["valor"])
         if "descripcion" in datos and hasattr(row, "descripcion"):
@@ -634,12 +975,22 @@ class CajaEpic11Service:
         self, ctx: AuthContext, id_sede: int, datos: dict[str, Any]
     ) -> dict[str, Any]:
         _assert_sede(ctx, id_sede)
-        r = self._reporte_abierto(id_sede)
+        r = self._reporte_abierto(ctx, id_sede)
         if int(datos.get("version_fila") or 0) != r.version_fila:
             raise ReglaNegocioError(MSG_CONCURRENCIA, codigo="CONCURRENCIA")
         if "venta_registrada" in datos:
             raw = datos.get("venta_registrada")
-            r.venta_registrada = _dec(raw, positivo=False) if raw not in (None, "") else None
+            if isinstance(raw, bool):
+                if raw:
+                    r.venta_registrada = self._ventas.total_ventas_efectivo_jornada(
+                        r.id_sede_id, r.fecha
+                    )
+                else:
+                    r.venta_registrada = None
+            elif raw not in (None, ""):
+                r.venta_registrada = _dec(raw, positivo=False)
+            else:
+                r.venta_registrada = None
         self._recalcular_totales(r)
         return {"mensaje": msg.MSG_VENTA_REGISTRADA, "reporte": _serializar_reporte(r)}
 
@@ -648,16 +999,22 @@ class CajaEpic11Service:
         self, ctx: AuthContext, id_sede: int, datos: dict[str, Any]
     ) -> dict[str, Any]:
         _assert_sede(ctx, id_sede)
-        r = self._reporte_abierto(id_sede)
-        if int(datos.get("version_fila") or 0) != r.version_fila:
+        r = self._reporte_abierto(ctx, id_sede)
+        vf = int(datos.get("version_fila") or 0)
+        if vf and vf != r.version_fila:
             raise ReglaNegocioError(MSG_CONCURRENCIA, codigo="CONCURRENCIA")
         r = self._recalcular_totales(r)
-        declarado = _dec(datos.get("efectivo_declarado"), positivo=False)
+        raw_decl = datos.get("efectivo_declarado")
+        if raw_decl in (None, "") and datos.get("efectivo_contado") not in (None, ""):
+            raw_decl = datos.get("efectivo_contado")
+        declarado = _dec(raw_decl, positivo=False)
         r.efectivo_declarado = declarado
         r.diferencia = declarado - (r.efectivo_esperado or Decimal("0"))
-        r.base_siguiente = datos.get("base_siguiente")
-        if r.base_siguiente not in (None, ""):
-            r.base_siguiente = _dec(r.base_siguiente, positivo=False)
+        bs = datos.get("base_siguiente")
+        if bs not in (None, ""):
+            r.base_siguiente = _dec(bs, positivo=False)
+        else:
+            r.base_siguiente = declarado
         r.observaciones_cierre = str(
             datos.get("observaciones") or datos.get("observaciones_cierre") or ""
         )[:5000]
@@ -705,25 +1062,71 @@ class CajaEpic11Service:
         )
         return {"mensaje": msg.MSG_REAPERTURA, "reporte": _serializar_reporte(r)}
 
-    def historial(
-        self, ctx: AuthContext, id_sede: int, desde: str | None, hasta: str | None
-    ) -> dict[str, Any]:
-        _assert_sede(ctx, id_sede)
-        qs = Reportes_diarios.objects.filter(id_sede_id=id_sede).order_by("-fecha")
+    def _qs_historial(
+        self,
+        ctx: AuthContext,
+        id_sede: int | None,
+        desde: str | None,
+        hasta: str | None,
+        estado: str | None,
+    ):
+        qs = Reportes_diarios.objects.select_related("id_sede").order_by("-fecha", "-id_reporte_diario")
+        sede_id = int(id_sede or 0)
+        if sede_id > 0:
+            _assert_sede(ctx, sede_id)
+            qs = qs.filter(id_sede_id=sede_id)
+        elif not ctx.es_global:
+            if not ctx.sedes_asignadas:
+                raise ReglaNegocioError(msg.MSG_SEDE, codigo="NO_AUTORIZADO")
+            qs = qs.filter(id_sede_id__in=ctx.sedes_asignadas)
         if desde:
             qs = qs.filter(fecha__gte=desde)
         if hasta:
             qs = qs.filter(fecha__lte=hasta)
-        items = [_serializar_reporte(r) for r in qs[:60]]
-        return {"items": items, "mensaje": msg.MSG_HISTORIAL.format(n=len(items))}
+        if estado:
+            qs = qs.filter(estado=str(estado).upper())
+        return qs
+
+    def historial(
+        self,
+        ctx: AuthContext,
+        id_sede: int | None,
+        desde: str | None,
+        hasta: str | None,
+        *,
+        estado: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict[str, Any]:
+        page = max(1, int(page or 1))
+        page_size = min(100, max(1, int(page_size or 20)))
+        qs = self._qs_historial(ctx, id_sede, desde, hasta, estado)
+        total = qs.count()
+        offset = (page - 1) * page_size
+        items = [_serializar_historial(r) for r in qs[offset : offset + page_size]]
+        return {
+            "items": items,
+            "total": total,
+            "mensaje": msg.MSG_HISTORIAL.format(n=len(items)),
+        }
 
     def exportar_historial(
-        self, ctx: AuthContext, id_sede: int, formato: str
+        self,
+        ctx: AuthContext,
+        id_sede: int | None,
+        formato: str,
+        *,
+        desde: str | None = None,
+        hasta: str | None = None,
+        estado: str | None = None,
     ) -> tuple[str, bytes, str]:
-        data = self.historial(ctx, id_sede, None, None)
+        data = self.historial(
+            ctx, id_sede, desde, hasta, estado=estado, page=1, page_size=5000
+        )
         if not data["items"]:
             raise ReglaNegocioError(msg.MSG_HISTORIAL_VACIO, codigo="EXPORT_VACIO")
-        nombre = f"caja-historial-sede-{id_sede}.csv"
+        sede_suffix = int(id_sede or 0) if id_sede else "todas"
+        nombre = f"caja-historial-sede-{sede_suffix}.csv"
         buff = io.StringIO()
         writer = csv.DictWriter(buff, fieldnames=list(data["items"][0].keys()))
         writer.writeheader()

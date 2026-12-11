@@ -70,6 +70,7 @@ from apps.m03_catalogo.models import (
     Productos_colores,
     Tipos_producto,
 )
+from apps.m03_catalogo.precio_compra import anotar_ultimo_precio_compra, leer_ultimo_precio_compra
 from apps.m04_inventario.models import Inventarios
 from apps.m10_auditoria.services import AuditService
 from contratos.dtos import AuditoriaDTO, AuthContext
@@ -87,7 +88,6 @@ COLUMNAS_IMPORT = [
     "marca",
     "tipo_producto",
     "unidad_medida",
-    "precio_compra",
     "precio_venta",
     "iva_porcentaje",
     "stock_minimo",
@@ -136,7 +136,7 @@ def _snap(p: Productos) -> dict[str, Any]:
         "codigo_producto": p.codigo_producto,
         "codigo_barras": p.codigo_barras or "",
         "nombre": p.nombre,
-        "precio_compra": str(p.precio_compra),
+        "precio_compra": str(leer_ultimo_precio_compra(p)),
         "precio_venta": str(p.precio_venta),
         "iva_porcentaje": str(p.iva_porcentaje),
         "estado": p.estado,
@@ -230,7 +230,10 @@ class AdminCatalogoService:
             qs = qs.filter(estado=True)
         elif estado == "inactivo":
             qs = qs.filter(estado=False)
-        qs = _filtrar_nivel(_anotar_stock(qs), (filtros.get("stock") or "todos").lower())
+        qs = _filtrar_nivel(
+            anotar_ultimo_precio_compra(_anotar_stock(qs)),
+            (filtros.get("stock") or "todos").lower(),
+        )
         total = qs.count()
         offset = max(0, (max(1, page) - 1) * page_size)
         page_rows = list(qs.order_by(*_orden_sql(orden))[offset : offset + page_size])
@@ -245,7 +248,7 @@ class AdminCatalogoService:
                     "categoria": p.id_categoria.nombre if p.id_categoria else "",
                     "marca": p.id_marca.nombre if p.id_marca else "",
                     "tipo": p.id_tipo_producto.nombre if p.id_tipo_producto else "",
-                    "precio_compra": str(p.precio_compra),
+                    "precio_compra": str(leer_ultimo_precio_compra(p)),
                     "precio_venta": str(p.precio_venta),
                     "iva_porcentaje": str(p.iva_porcentaje),
                     "unidad_medida": p.unidad_medida,
@@ -269,8 +272,10 @@ class AdminCatalogoService:
         }
 
     def detalle(self, id_producto: int) -> dict[str, Any]:
-        p = Productos.objects.select_related("id_categoria", "id_marca", "id_tipo_producto").get(
-            pk=id_producto
+        p = (
+            anotar_ultimo_precio_compra(
+                Productos.objects.select_related("id_categoria", "id_marca", "id_tipo_producto")
+            ).get(pk=id_producto)
         )
         data = _snap(p)
         filas = (
@@ -375,7 +380,6 @@ class AdminCatalogoService:
         ]
         if (
             any(v in (None, "") for v in oblig)
-            or datos.get("precio_compra") in (None, "")
             or datos.get("precio_venta") in (None, "")
             or datos.get("iva_porcentaje") in (None, "")
             or datos.get("stock_minimo") in (None, "")
@@ -389,15 +393,20 @@ class AdminCatalogoService:
             raise ReglaNegocioError(MSG_UNIDAD_INVALIDA, codigo="UNIDAD_INVALIDA")
         if barras and (not barras.isdigit() or len(barras) > 14):
             raise ReglaNegocioError(MSG_BARRAS_INVALIDO, codigo="BARRAS_INVALIDO")
-        compra = _d(datos.get("precio_compra"))
         venta = _d(datos.get("precio_venta"))
         iva = _d(datos.get("iva_porcentaje"))
         try:
             stock = int(str(datos.get("stock_minimo")))
         except (TypeError, ValueError):
             raise ReglaNegocioError(MSG_RANGO_INVALIDO, codigo="STOCK_INVALIDO") from None
-        if compra < 0 or venta < 0 or iva < 0 or iva > 100 or stock < 0:
+        if venta < 0 or iva < 0 or iva > 100 or stock < 0:
             raise ReglaNegocioError(MSG_RANGO_INVALIDO, codigo="RANGO_INVALIDO")
+        compra_ref = Decimal("0")
+        if propio:
+            compra_ref = leer_ultimo_precio_compra(
+                anotar_ultimo_precio_compra(Productos.objects.filter(pk=propio)).first()
+                or Productos(pk=propio)
+            )
         origen = str(datos.get("origen") or Productos.ORIGEN_COMPRADO).strip().lower()
         if origen not in {Productos.ORIGEN_COMPRADO, Productos.ORIGEN_FABRICADO}:
             raise ReglaNegocioError(MSG_RANGO_INVALIDO, codigo="ORIGEN_INVALIDO")
@@ -428,13 +437,12 @@ class AdminCatalogoService:
             "id_marca_id": int(str(datos["id_marca"])),
             "id_tipo_producto_id": int(str(datos["id_tipo_producto"])),
             "unidad_medida": unidad,
-            "precio_compra": compra,
             "precio_venta": venta,
             "iva_porcentaje": iva,
             "stock_minimo": stock,
             "inventario_habilitado": bool(datos.get("inventario_habilitado", True)),
             "origen": origen,
-            "advertencia_precio": venta < compra,
+            "advertencia_precio": propio is not None and compra_ref > 0 and venta < compra_ref,
         }
 
     def crear(self, ctx: AuthContext, datos: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -448,7 +456,7 @@ class AdminCatalogoService:
                     id_producto=producto,
                     precio_anterior=Decimal("0.00"),
                     precio_nuevo=producto.precio_venta,
-                    precio_compra=producto.precio_compra,
+                    precio_compra=Decimal("0"),
                     iva_porcentaje=producto.iva_porcentaje,
                     fecha_inicio=ahora,
                     motivo="Vigencia inicial",
@@ -498,9 +506,12 @@ class AdminCatalogoService:
                 if producto.version != version:
                     raise ReglaNegocioError(MSG_CONCURRENCIA, codigo="CONCURRENCIA")
                 precio_cambio = (
-                    producto.precio_compra != limpio["precio_compra"]
-                    or producto.precio_venta != limpio["precio_venta"]
+                    producto.precio_venta != limpio["precio_venta"]
                     or producto.iva_porcentaje != limpio["iva_porcentaje"]
+                )
+                compra_hist = leer_ultimo_precio_compra(
+                    anotar_ultimo_precio_compra(Productos.objects.filter(pk=id_producto)).first()
+                    or producto
                 )
                 if precio_cambio and not motivo:
                     raise ReglaNegocioError(MSG_MOTIVO_PRECIO, codigo="MOTIVO_PRECIO")
@@ -521,7 +532,7 @@ class AdminCatalogoService:
                         id_producto=producto,
                         precio_anterior=Decimal(antes["precio_venta"]),
                         precio_nuevo=producto.precio_venta,
-                        precio_compra=producto.precio_compra,
+                        precio_compra=compra_hist,
                         iva_porcentaje=producto.iva_porcentaje,
                         fecha_inicio=ahora,
                         motivo=motivo,
@@ -852,7 +863,6 @@ class AdminCatalogoService:
                         fila.get("tipo_producto", "").strip().lower()
                     ].id_tipo_producto,
                     "unidad_medida": fila.get("unidad_medida", ""),
-                    "precio_compra": fila.get("precio_compra", ""),
                     "precio_venta": fila.get("precio_venta", ""),
                     "iva_porcentaje": fila.get("iva_porcentaje", ""),
                     "stock_minimo": fila.get("stock_minimo", ""),

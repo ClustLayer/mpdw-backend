@@ -139,14 +139,21 @@ class GastosAhorrosView(APIView):
 
     def get(self, request: Request) -> Response:
         id_sede = int(request.query_params.get("id_sede") or 0)
+        pestana = str(request.query_params.get("pestana") or "gasto")
+        page = int(request.query_params.get("page") or 1)
+        page_size = int(request.query_params.get("page_size") or 15)
         try:
-            return Response(CajaEpic11Service().listar_gastos_ahorros(_ctx(request), id_sede))
+            return Response(
+                CajaEpic11Service().listar_gastos_ahorros(
+                    _ctx(request), id_sede, pestana=pestana, page=page, page_size=page_size
+                )
+            )
         except ReglaNegocioError as exc:
             return _err(exc, request)
 
     def post(self, request: Request) -> Response:
         try:
-            data = CajaEpic11Service().registrar_gasto_o_ahorro(
+            data = CajaEpic11Service().registrar_movimiento(
                 _ctx(request), request.data if isinstance(request.data, dict) else {}
             )
         except ReglaNegocioError as exc:
@@ -293,16 +300,50 @@ class HistorialJornadasView(APIView):
 
     def get(self, request: Request) -> Response:
         try:
+            raw_sede = request.query_params.get("id_sede")
+            id_sede = int(raw_sede) if raw_sede and str(raw_sede).strip() else None
             return Response(
                 CajaEpic11Service().historial(
                     _ctx(request),
-                    int(request.query_params.get("id_sede") or 0),
+                    id_sede,
                     request.query_params.get("desde"),
                     request.query_params.get("hasta"),
+                    estado=request.query_params.get("estado"),
+                    page=int(request.query_params.get("page") or 1),
+                    page_size=int(request.query_params.get("page_size") or 20),
                 )
             )
         except ReglaNegocioError as exc:
             return _err(exc, request)
+
+
+class HistorialDetalleView(APIView):
+    permission_classes = [IsAuthenticated, HasDynamicPermission]
+    required_permission = PERM_CIERRE_VER
+
+    def get(self, request: Request, id_reporte: int) -> Response:
+        try:
+            return Response(CajaEpic11Service().detalle_arqueo(_ctx(request), id_reporte))
+        except ReglaNegocioError as exc:
+            return _err(exc, request)
+
+
+class HistorialPdfView(APIView):
+    permission_classes = [IsAuthenticated, HasDynamicPermission]
+    required_permission = ("cierre_jornada", "Exportar")
+
+    def get(self, request: Request, id_reporte: int) -> HttpResponse:
+        from apps.m08_caja.arqueo_pdf import render_arqueo_pdf
+
+        try:
+            detalle = CajaEpic11Service().detalle_arqueo(_ctx(request), id_reporte)
+        except ReglaNegocioError as exc:
+            return Response({"codigo": exc.codigo, "mensaje": exc.mensaje}, status=400)
+        pdf = render_arqueo_pdf(detalle)
+        nombre = f"arqueo-{detalle.get('fecha', id_reporte)}.pdf"
+        resp = HttpResponse(pdf, content_type="application/pdf")
+        resp["Content-Disposition"] = f'attachment; filename="{nombre}"'
+        return resp
 
 
 class HistorialExportView(APIView):
@@ -312,8 +353,15 @@ class HistorialExportView(APIView):
     def get(self, request: Request) -> HttpResponse:
         formato = (request.query_params.get("formato") or "csv").lower()
         try:
+            raw_sede = request.query_params.get("id_sede")
+            id_sede = int(raw_sede) if raw_sede and str(raw_sede).strip() else None
             nombre, contenido, mime = CajaEpic11Service().exportar_historial(
-                _ctx(request), int(request.query_params.get("id_sede") or 0), formato
+                _ctx(request),
+                id_sede,
+                formato,
+                desde=request.query_params.get("desde"),
+                hasta=request.query_params.get("hasta"),
+                estado=request.query_params.get("estado"),
             )
         except ReglaNegocioError as exc:
             return Response({"codigo": exc.codigo, "mensaje": exc.mensaje}, status=400)

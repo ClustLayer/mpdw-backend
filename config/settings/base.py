@@ -33,6 +33,23 @@ SECRET_KEY = os.environ.get(
 
 DEBUG = False
 
+ANALYTICS_D02_APROBADO = os.environ.get("ANALYTICS_D02_APROBADO", "false").lower() in {
+    "1",
+    "true",
+    "yes",
+}
+
+# 0 o negativo = cuota ilimitada (desarrollo local). Producción: ej. 3
+def _analytics_procesar_cuota() -> int:
+    raw = os.environ.get("ANALYTICS_PROCESAR_CUOTA_DIARIA", "3")
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return 3
+
+
+ANALYTICS_PROCESAR_CUOTA_DIARIA = _analytics_procesar_cuota()
+
 ALLOWED_HOSTS = [
     h.strip()
     for h in os.environ.get(
@@ -293,7 +310,9 @@ SMTP_FROM_NAME = os.environ.get("SMTP_FROM_NAME", "Mundo Pinturas Diana")
 SMTP_USE_TLS = os.environ.get("SMTP_USE_TLS", "true").lower() in {"1", "true", "yes"}
 
 MONGODB_GENERAL_URI = os.environ.get("MONGODB_GENERAL_URI", "")
+MONGODB_GENERAL_URI_DB = os.environ.get("MONGODB_GENERAL_URI_DB", "mpdw_logs")
 MONGODB_INTERACTIONS_URI = os.environ.get("MONGODB_INTERACTIONS_URI", "")
+MONGODB_INTERACTIONS_URI_DB = os.environ.get("MONGODB_INTERACTIONS_URI_DB", "mpdw_interactions")
 MPDW_OBSERVABILITY_FAKE_MONGO = os.environ.get("MPDW_OBSERVABILITY_FAKE_MONGO", "").lower() in {
     "1",
     "true",
